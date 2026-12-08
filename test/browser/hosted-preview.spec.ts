@@ -369,6 +369,7 @@ test("secondary views keep related charts and evidence within their sections", a
   const projects = page.locator(".project-table");
   await expect(projects.locator(".mobile-column-label").getByText("Open PRs", { exact: true })).toBeVisible();
   expect(await projects.evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBe(0);
+  await expect(page.getByRole("heading", { name: "Repository comparison" })).toHaveCount(0);
 
   await page.getByRole("link", { name: "Sources", exact: true }).click();
   await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");

@@ -34,7 +34,7 @@ Full-page captures covered the public workspace in both themes at desktop, lapto
 | --- | --- |
 | Overview | Metric values share baselines. The calendar opens at the recent end of long ranges and distinguishes gaps in coverage. |
 | Delivery | The cycle and flow charts align at laptop and desktop widths. The lifecycle and DORA comparisons reflow on narrow panels. |
-| Portfolio | A single repository shows its activity breakdown. Multiple repositories retain the interactive treemap. |
+| Portfolio | A single repository shows its activity breakdown once. Multiple repositories retain the interactive treemap and comparison. |
 | Agents | The preview explains the absence of telemetry in one state. The local fixture exercises the trace, usage comparison, and session evidence. |
 | Codebase | Treemap labels stay legible in both themes. The initial hotspot table shows 12 modules and the remainder can be expanded in place. |
 | Reports | The toolbar maintains control alignment and the comparison table reflows when it runs out of width. |

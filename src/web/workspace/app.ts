@@ -456,7 +456,7 @@ function portfolio(data: Analytics): Child[] {
         repositories.length ? graph : empty("No project activity recorded", "Projects appear when configured repositories contribute evidence.")),
     panel("Work by project", "Filter the workspace to a project", data.projects.length ? work :
       empty("No projects configured", "Add repositories or define multi-repository projects in your config."))),
-    panel("Project activity stream", "Daily volume for up to ten active projects in this selection",
+    panel(data.projectSeries.length > 1 ? "Project activity stream" : "Project activity", "Recorded events by day",
       data.projectSeries.length ? river : empty("No project activity in this range", "Select a project with observed development history."),
       data.projectSeries.length ? button("Stream data", () => setDialog("Daily project activity",
         table(["Day", ...data.projectSeries.map((entry) => entry.name)], data.daily.map((entry, index) =>
@@ -467,7 +467,8 @@ function portfolio(data: Analytics): Child[] {
         [button(project.name, () => navigate({ project: project.id, repository: null }), "plain"),
           text(project.idleDays), project.wip ? text(project.wip) : "—"]), undefined, { numeric: [1, 2], scrollLabel: "Project maintenance" }) :
         empty("No project maintenance evidence", "Add and sync projects to see their latest observed activity.")),
-    panel("Repository comparison", "Repository evidence in the selected window", repositoryTable(data)),
+    onlyRepository && data.repositories.length === 1 ? null :
+      panel("Repository comparison", "Repository evidence in the selected window", repositoryTable(data)),
     panel("Delivery connections", "Explicit issue links from commit subjects, PR titles, branches, and squash merges",
       data.flows.length ? node("div", "split even", links, table(["From", "To", "Links"], data.flows.map((entry) =>
         [entry.source, entry.target, text(entry.value)]))) :
