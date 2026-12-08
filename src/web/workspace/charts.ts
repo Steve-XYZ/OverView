@@ -14,6 +14,7 @@ const charts = new Map<HTMLElement, EChartsType>();
 const observers = new Map<HTMLElement, ResizeObserver>();
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 export const activityNames = ["Commits", "PR merges", "Reviews", "Issues"];
+const axisDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" });
 
 const themeValue = (key: string) => getComputedStyle(document.documentElement).getPropertyValue(key).trim();
 const colors = () => [themeValue("--mint"), themeValue("--cyan"), themeValue("--peach"), themeValue("--rose"), ...palettes.slice(4)];
@@ -38,14 +39,14 @@ export function chart(target: HTMLElement, label: string, option: EChartsOption,
     }
     const instance = init(target, undefined, { renderer: "canvas" });
     charts.set(target, instance);
-    const axis = { axisLabel: { color: themeValue("--muted"), fontSize: 10, hideOverlap: true },
+    const axis = { axisLabel: { color: themeValue("--muted"), fontSize: 11, hideOverlap: true },
       axisLine: { lineStyle: { color: themeValue("--line") } }, axisTick: { show: false },
       splitLine: { lineStyle: { color: themeValue("--soft-line") } } };
     instance.setOption({
       animation: !matchMedia("(prefers-reduced-motion: reduce)").matches,
       animationDuration: 320,
       color: colors(), textStyle: { color: themeValue("--sub"), fontFamily: "Manrope, sans-serif" },
-      grid: { left: 37, right: 12, top: 14, bottom: 32 },
+      grid: { left: 39, right: 12, top: 16, bottom: 32 },
       tooltip: { trigger: "item", renderMode: "richText", confine: true,
         backgroundColor: themeValue("--panel-strong"), borderColor: themeValue("--line"), textStyle: { color: themeValue("--text"), fontSize: 11 } },
       ...option,
@@ -60,19 +61,32 @@ export function chart(target: HTMLElement, label: string, option: EChartsOption,
 
 export function deliveryTrend(target: HTMLElement, data: Analytics, click: (day: string) => void): void {
   const zoom = data.daily.length > 60;
+  const activeDays = data.daily.filter((day) => day.counts.some((count) => count > 0)).length;
+  const columns = zoom || activeDays < data.daily.length / 3;
+  const series: NonNullable<EChartsOption["series"]> = activityNames.map((name, index) => {
+    const common = {
+      name, stack: "observed",
+      data: data.daily.map((item) => (item.counts[index] ?? 0) > 0 || item.sourceKnown[index] ? item.counts[index] ?? 0 : null),
+    };
+    return columns
+      ? { ...common, type: "bar", barMaxWidth: 14, emphasis: { focus: "series" } }
+      : { ...common, type: "line", areaStyle: { opacity: 0.15 }, symbolSize: 4, showSymbol: false,
+          lineStyle: { width: 2 }, emphasis: { focus: "series" } };
+  });
   chart(target, "Daily observed commits, pull request merges, reviews and issues. The daily evidence table provides the same records.", {
     tooltip: { trigger: "axis", renderMode: "richText", confine: true },
-    xAxis: { type: "category", boundaryGap: false, data: data.daily.map((item) => item.day),
-      axisLabel: { formatter: (value: string) => value.slice(5), color: themeValue("--muted"), fontSize: 10 } },
+    xAxis: { type: "category", boundaryGap: columns, data: data.daily.map((item) => item.day),
+      axisLabel: { formatter: (value: string) => axisDate.format(new Date(`${value}T00:00:00Z`)),
+        color: themeValue("--muted"), fontSize: 11, hideOverlap: true } },
     yAxis: { type: "value", minInterval: 1 },
-    ...(zoom ? { dataZoom: [{ type: "inside", filterMode: "none" }, { type: "slider", bottom: 1, height: 14, showDetail: false }],
-      grid: { left: 37, right: 12, top: 14, bottom: 48 } } : {}),
-    series: activityNames.map((name, index) => ({
-      name, type: "line", stack: "observed", areaStyle: { opacity: 0.2 }, smooth: 0.25,
-      symbolSize: 4, showSymbol: data.daily.length <= 35,
-      lineStyle: { width: 2 }, emphasis: { focus: "series" },
-      data: data.daily.map((item) => (item.counts[index] ?? 0) > 0 || item.sourceKnown[index] ? item.counts[index] ?? 0 : null),
-    })),
+    ...(zoom ? { dataZoom: [
+      { type: "inside", filterMode: "none" },
+      { type: "slider", bottom: 2, height: 13, showDetail: false, showDataShadow: false,
+        borderColor: themeValue("--line"), backgroundColor: themeValue("--base"),
+        fillerColor: themeValue("--mint-bg"), handleStyle: { color: themeValue("--mint"), borderColor: themeValue("--line") },
+        brushSelect: false },
+    ], grid: { left: 39, right: 12, top: 16, bottom: 47 } } : {}),
+    series,
   }, (point) => { if (point.name) click(point.name); });
 }
 

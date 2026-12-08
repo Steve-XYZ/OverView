@@ -1,6 +1,6 @@
 # Verification and screenshots
 
-Workspace verification captures 1–9 use the checked-in Playwright fixture and a disposable SQLite database. Captures 10–12 exercise the hosted build with a read-only snapshot of public OverView repository activity. That snapshot is available only on Vercel preview deployments.
+Workspace verification captures 1–9 use the checked-in Playwright fixture and a disposable SQLite database. Captures 10–15 exercise the hosted build with a read-only snapshot of public OverView repository activity. That snapshot is available only on Vercel preview deployments.
 
 | Step | State inspected | Capture |
 | --- | --- | --- |
@@ -16,12 +16,16 @@ Workspace verification captures 1–9 use the checked-in Playwright fixture and 
 | 10 | Hosted sign-in with the public preview available | [Hosted sign-in](screenshots/10-hosted-sign-in.jpg) |
 | 11 | Mobile hosted sign-in | [Mobile sign-in](screenshots/11-hosted-sign-in-mobile.jpg) |
 | 12 | Vercel preview workspace with public repository evidence | [Public preview](screenshots/12-public-preview.jpg) |
+| 13 | Public source provenance and coverage with a custom date range | [Sources on desktop](screenshots/13-public-sources.jpg) |
+| 14 | Active navigation, date controls, and coverage on a narrow screen | [Sources on mobile](screenshots/14-public-sources-mobile.jpg) |
+| 15 | Source and coverage statuses in the light theme | [Sources in light theme](screenshots/15-public-sources-light.jpg) |
 
 ## Checks
 
 - TypeScript, Node tests, and hosted asset build ran against the full workspace. The suite covers migration from a pre-intelligence SQLite database, collector contracts, DORA reconciliation, zero-versus-unavailable semantics, alias redaction, report links, local request isolation, and pagination against 60,000 telemetry records.
 - PostgreSQL 16 integration tests ran the actual hosted SQL. They cover the original ledger, the new extension schema, collector revocation, account isolation, and deletion cascades.
 - Chromium rendered all eight analytical views at 1440px and 390px widths. Playwright exercised date and project controls, evidence dialogs, saved views, deterministic queries, report downloads, theme selection, and mobile overflow. Automated WCAG A/AA scans ran on the captured views. Accessibility verification covers these automated checks and keyboard actions.
+- The public Sources view was checked at seven widths from 320px to 1728px. The browser test checks control height, alignment when the toolbar wraps, keyboard focus after date submission, and filtering the coverage records by status.
 - Visual inspection identified canvas overflow during resize, an ambiguous field label, a transient mobile navigation state, and low-contrast treemap labels. These issues were fixed and the captures were rerun.
 - Independent static reviews covered publication, account isolation, collector boundaries, and browser rendering. Findings led to alias and reporting redaction, Host and origin checks, private SQLite defaults, bounded log reading, collector revocation locking, and verification that Ollama metadata identifies a local model. The package audit reported no known vulnerabilities after the dependency resolutions were updated.
 - Live collection against the public OverView repository returned Git history, PRs, reviews, and 32 completed GitHub Actions attempts. Local source inventory was exercised with scc and Lizard. Linear transitions, coding-agent formats, incident data, and the Ollama request boundary were exercised with contract fixtures. PostgreSQL validated Neon SQL without a live Neon account.

@@ -1,5 +1,6 @@
 import { localDayKey } from "../../domain/time.ts";
 import { activityIds, type Analytics, type Observation, type View } from "../../intelligence/analytics.ts";
+import type { Coverage } from "../../intelligence/evidence.ts";
 import { displayMetric, evidenceCsv, renderReport, reportTypes, type ReportType } from "../../intelligence/reports.ts";
 import { activityNames, chart, clearCharts, cumulativeFlow, deliveryTrend, distribution, flowMap, hourChart, projectStream, repositoryMap, scatter, waterfall } from "./charts.ts";
 
@@ -13,15 +14,15 @@ const paths = {
   wrapped: "M12 2v20M2 12h20M5 5l14 14m0-14L5 19",
   sources: "M3 7c0-3 18-3 18 0s-18 3-18 0m0 0v10c0 3 18 3 18 0V7M3 12c0 3 18 3 18 0",
 };
-const views: Record<View, { title: string; description: string; kicker: string }> = {
-  overview: { title: "Engineering overview", description: "Track development, reviews, and completed work across your repositories.", kicker: "Activity monitor" },
-  delivery: { title: "Delivery intelligence", description: "Follow pull requests through review, CI, and production delivery.", kicker: "Delivery operations" },
-  portfolio: { title: "Project portfolio", description: "See where work lands, how projects compare, and which repositories carry the backlog.", kicker: "Project intelligence" },
-  agents: { title: "Agent intelligence", description: "Explore coding sessions, usage, and explicitly linked delivery outcomes.", kicker: "Agent observability" },
-  codebase: { title: "Codebase intelligence", description: "Inspect code churn, module hotspots, dependency evidence, and test results.", kicker: "Code health" },
-  reports: { title: "Engineering reports", description: "Generate engineering updates from the same evidence that drives your workspace.", kicker: "Reporting" },
-  wrapped: { title: "Engineering year in review", description: "Explore a year of engineering activity and revisit the work behind it.", kicker: "Annual retrospective" },
-  sources: { title: "Sources & coverage", description: "Check freshness, collection gaps, and the evidence available for this selection.", kicker: "Data provenance" },
+const views: Record<View, { title: string; description: string }> = {
+  overview: { title: "Engineering overview", description: "Track development, reviews, and completed work across your repositories." },
+  delivery: { title: "Delivery intelligence", description: "Follow pull requests through review, CI, and production delivery." },
+  portfolio: { title: "Project portfolio", description: "See where work lands, how projects compare, and which repositories carry the backlog." },
+  agents: { title: "Agent intelligence", description: "Explore coding sessions, usage, and explicitly linked delivery outcomes." },
+  codebase: { title: "Codebase intelligence", description: "Inspect code churn, module hotspots, dependency evidence, and test results." },
+  reports: { title: "Engineering reports", description: "Generate engineering updates from the same evidence that drives your workspace." },
+  wrapped: { title: "Engineering year in review", description: "Explore a year of engineering activity and revisit the work behind it." },
+  sources: { title: "Sources & coverage", description: "See what was collected, where it came from, and which records are available." },
 };
 const navNames: Record<View, string> = { overview: "Overview", delivery: "Delivery", portfolio: "Portfolio", agents: "AI agents",
   codebase: "Codebase", reports: "Reports", wrapped: "Year in review", sources: "Sources" };
@@ -51,6 +52,14 @@ const publicPreview = location.pathname.replace(/\/$/, "") === "/preview";
 const workspacePath = publicPreview ? "/preview" : "/";
 const intelligenceEndpoint = publicPreview ? "/api/preview" : "/api/intelligence";
 const defaultDays = publicPreview ? "90" : "30";
+const savedViewsKey = publicPreview ? "overview-preview-saved-views" : "overview-saved-views";
+const activityColors = ["var(--mint)", "var(--cyan)", "var(--peach)", "var(--rose)"];
+const periodFormat = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const periodDate = (day: string) => new Date(`${day}T00:00:00Z`);
+
+function periodLabel(from: string, through: string): string {
+  return periodFormat.formatRange(periodDate(from), periodDate(through));
+}
 
 function workspaceToday(): string {
   const capture = publicPreview && current?.sync.lastRunAt ? Date.parse(current.sync.lastRunAt) : Date.now();
@@ -100,14 +109,14 @@ function panel(title: string, subtitle: string, ...children: Child[]): HTMLEleme
 function empty(title: string, detail: string): HTMLElement {
   return node("div", "no-data", node("strong", "", title), node("span", "", detail));
 }
-function table(headers: string[], rows: Child[][], caption?: string): HTMLElement {
-  const header = node("tr", "", ...headers.map((name) => {
-    const cell = node("th", "", name);
+function table(headers: string[], rows: Child[][], caption?: string, numeric: readonly number[] = []): HTMLElement {
+  const header = node("tr", "", ...headers.map((name, index) => {
+    const cell = node("th", numeric.includes(index) ? "number" : "", name);
     cell.scope = "col";
     return cell;
   }));
   const element = node("table", "", caption ? node("caption", "", caption) : null, node("thead", "", header),
-    node("tbody", "", ...rows.map((cells) => node("tr", "", ...cells.map((cell) => node("td", "", cell))))));
+    node("tbody", "", ...rows.map((cells) => node("tr", "", ...cells.map((cell, index) => node("td", numeric.includes(index) ? "number" : "", cell))))));
   return node("div", "table-wrap", element);
 }
 function picker(label: string, entries: readonly { key: string; label: string }[], selected: string | null, change: (key: string) => void): HTMLLabelElement {
@@ -119,6 +128,7 @@ function picker(label: string, entries: readonly { key: string; label: string }[
     select.append(option);
   }
   select.value = selected ?? "";
+  if (select.selectedIndex < 0) select.selectedIndex = 0;
   select.addEventListener("change", () => change(select.value));
   return node("label", "", label, select);
 }
@@ -204,7 +214,8 @@ function cards(data: Analytics, ids: readonly string[]): HTMLElement {
         delta !== null ? node("span", "change", `${delta >= 0 ? "+" : ""}${Math.round(delta)}% vs prior`) :
           prior !== null ? node("span", "", `Prior ${displayMetric(prior, metric.unit)}`) : null),
       arrow);
-    control.style.setProperty("--series", ["var(--mint)", "var(--cyan)", "var(--peach)", "var(--rose)"][index % 4] ?? "var(--mint)");
+    control.style.setProperty("--series", activityColors[index % 4] ?? "var(--mint)");
+    control.dataset.available = String(value.value !== null);
     control.title = metric.definition;
     strip.append(control);
   }
@@ -217,13 +228,13 @@ function catalogTable(data: Analytics, ids: readonly string[]): HTMLElement {
     if (!metric || !value) return [];
     return [[button(metric.title, () => { void inspect({ metric: id }); }, "plain"),
       displayMetric(value.value, metric.unit), displayMetric(value.previous, metric.unit),
-      formatInt.format(value.count), value.quality]];
-  }));
+      formatInt.format(value.count), coveragePill(value.quality)]];
+  }), undefined, [1, 2, 3]);
 }
 function dailyLegend(): HTMLElement {
   return node("div", "legend", ...activityNames.map((name, index) => {
     const mark = node("i");
-    mark.style.setProperty("--series", ["var(--mint)", "var(--cyan)", "var(--peach)", "var(--rose)"][index] ?? "var(--mint)");
+    mark.style.setProperty("--series", activityColors[index] ?? "var(--mint)");
     return node("span", "", mark, name);
   }));
 }
@@ -233,26 +244,52 @@ function dailyTable(data: Analytics): void {
 }
 function calendar(data: Analytics): HTMLElement {
   const grid = node("div", "calendar");
+  grid.setAttribute("role", "group");
   grid.setAttribute("aria-label", "Activity calendar");
-  const dayNumber = new Date(`${data.daily[0]?.day ?? data.window.startDayKey}T00:00:00Z`).getUTCDay();
-  for (let offset = 0; offset < (dayNumber + 6) % 7; offset++) grid.append(node("span"));
+  const start = periodDate(data.daily[0]?.day ?? data.window.startDayKey);
+  const leadingDays = (start.getUTCDay() + 6) % 7;
+  const weeks = Math.ceil((data.daily.length + leadingDays) / 7);
+  grid.style.setProperty("--weeks", String(weeks));
+  const months = new Set<number>();
   const max = Math.max(1, ...data.daily.map((day) => sum(day.counts)));
-  for (const day of data.daily) {
+  for (const [index, day] of data.daily.entries()) {
+    const column = Math.floor((leadingDays + index) / 7) + 1;
+    const row = (leadingDays + index) % 7 + 2;
+    if ((index === 0 || day.day.endsWith("-01")) && !months.has(column)) {
+      months.add(column);
+      const month = node("span", "calendar-month", new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(periodDate(day.day)));
+      month.style.gridColumn = String(column);
+      month.setAttribute("aria-hidden", "true");
+      grid.append(month);
+    }
     const count = sum(day.counts);
     const cell = button("", () => { void inspect({ day: day.day }); }, "day");
     const accessible = `${day.day}, ${!day.known ? "no coverage" : `${count} observed events`}`;
     cell.title = accessible;
     cell.setAttribute("aria-label", accessible);
     cell.dataset.level = !day.known ? "?" : String(count === 0 ? 0 : Math.max(1, Math.ceil(4 * Math.sqrt(count / max))));
+    cell.style.gridColumn = String(column);
+    cell.style.gridRow = String(row);
     grid.append(cell);
   }
-  return node("div", "", node("div", "calendar-meta", node("span", "", `${data.window.startDayKey} – ${data.window.endDayKey}`),
-    node("span", "", "Low → high")), node("div", "calendar-scroll", grid));
+  const weekdays = node("div", "calendar-weekdays", ...["", "Mon", "", "Wed", "", "Fri", "", ""].map((label) => node("span", "", label)));
+  weekdays.setAttribute("aria-hidden", "true");
+  const key = node("div", "calendar-key", node("span", "", "Less"), ...["0", "1", "2", "3", "4"].map((level) => {
+    const tile = node("i", "day");
+    tile.dataset.level = level;
+    tile.setAttribute("aria-hidden", "true");
+    return tile;
+  }), node("span", "", "More"));
+  return node("div", "calendar-figure",
+    node("div", "calendar-plot", weekdays, node("div", "calendar-scroll", grid)),
+    node("div", "calendar-meta", node("span", "", periodLabel(data.window.startDayKey, data.window.endDayKey)), key));
 }
 function stream(data: Analytics): HTMLElement {
   if (!data.recent.length) return empty("No recorded activity", "Add a repository and sync it, or select a wider window.");
   return node("div", "stream-list", ...data.recent.slice(0, 8).map((entry) => {
-    const mark = node("span", "stream-icon", ["◇", "↳", "✓", "○"][entry.index] ?? "•");
+    const mark = node("span", "stream-icon");
+    mark.dataset.activity = entry.metric;
+    mark.style.setProperty("--series", activityColors[entry.index] ?? "var(--mint)");
     mark.setAttribute("aria-hidden", "true");
     return node("div", "stream-entry", mark, node("div", "", node("b", "", safeLink(entry.label, entry.url)),
       node("small", "", `${activityNames[entry.index]} · ${repoLabel(data, entry.repository)}`)),
@@ -599,22 +636,87 @@ function wrapped(data: Analytics): Child[] {
   ];
 }
 
+const coverageStates = {
+  complete: "Complete", partial: "Partial", failed: "Failed", unavailable: "Unavailable",
+} as const;
+const sourceNames: Readonly<Record<Coverage["source"], string>> = {
+  git: "Git", github: "GitHub", linear: "Linear", codex: "Codex", claude: "Claude Code",
+  opencode: "OpenCode", t3: "T3 Code", gemini: "Gemini CLI", import: "Import", codebase: "Codebase",
+};
+const evidenceNames: Readonly<Partial<Record<Coverage["kind"], string>>> = {
+  ci: "CI attempts", commits: "Commits", deployment: "Deployments", dependency: "Dependencies",
+  file: "File activity", issue: "Issues", linearDone: "Completed Linear issues", merges: "PR merges",
+  milestone: "Milestones", pull: "Pull request lifecycle", release: "Releases", reviews: "Reviews",
+  size: "Source inventory", vulnerability: "Vulnerabilities", session: "Sessions", turn: "Agent responses",
+};
+
+function coveragePill(status: keyof typeof coverageStates): HTMLElement {
+  const pill = node("span", "coverage-pill", coverageStates[status]);
+  pill.dataset.coverage = status;
+  return pill;
+}
+
+function coverageTable(data: Analytics): HTMLElement {
+  const list = node("div", "coverage-list");
+  const filters = node("div", "coverage-controls");
+  filters.setAttribute("role", "group");
+  filters.setAttribute("aria-label", "Filter sources by coverage");
+  const choices = ["all", ...Object.keys(coverageStates)] as ("all" | Coverage["status"])[];
+  const controls = new Map<(typeof choices)[number], HTMLButtonElement>();
+  function show(status: (typeof choices)[number]): void {
+    for (const [key, control] of controls) control.setAttribute("aria-pressed", String(key === status));
+    const rows = status === "all" ? data.coverage : data.coverage.filter((entry) => entry.status === status);
+    const formatDate = (stamp: number) => {
+      const time = node("time", "coverage-date", longDate(stamp, data.window.timeZone));
+      time.dateTime = new Date(stamp).toISOString();
+      return time;
+    };
+    const records = table(["Source", "Evidence", "Coverage", "Repository", "From", "Through"], rows.map((entry) => [
+      node("span", "coverage-source", sourceNames[entry.source]), evidenceNames[entry.kind] ?? entry.kind,
+      coveragePill(entry.status), repoLabel(data, entry.repository),
+      entry.from === null ? "—" : formatDate(entry.from), formatDate(entry.through),
+    ]));
+    records.tabIndex = 0;
+    records.setAttribute("role", "region");
+    records.setAttribute("aria-label", "Collector coverage records");
+    list.replaceChildren(records);
+  }
+  for (const status of choices) {
+    const count = status === "all" ? data.coverage.length : data.coverage.filter((entry) => entry.status === status).length;
+    if (!count) continue;
+    const control = button(status === "all" ? "All" : coverageStates[status], () => show(status), "coverage-filter");
+    control.append(node("span", "coverage-count", String(count)));
+    controls.set(status, control);
+    filters.append(control);
+  }
+  show("all");
+  return node("div", "", filters, list);
+}
+
 function sources(data: Analytics): Child[] {
+  const overview = node("section", "source-overview",
+    node("div", "snapshot-summary", svg("sources"), node("div", "",
+      node("h2", "", publicPreview ? "Public repository snapshot" : data.hosted ? "Hosted mirror" : "Local collector"),
+      node("p", "muted", publicPreview ? "Read-only evidence from Steve-XYZ/OverView." : "Coverage reflects the latest available collection."))),
+    node("dl", "snapshot-meta",
+      node("div", "", node("dt", "", "Last collection"),
+        node("dd", "", data.sync.lastRunAt ? longDate(Date.parse(data.sync.lastRunAt), data.window.timeZone) : "Unavailable")),
+      node("div", "", node("dt", "", "Time zone"), node("dd", "", data.window.timeZone)),
+      data.historyFrom !== null ? node("div", "", node("dt", "", "Publication starts"),
+        node("dd", "", dateText(data.historyFrom, data.window.timeZone))) : null),
+    publicPreview ? node("div", "snapshot-link", safeLink("View repository", "https://github.com/Steve-XYZ/OverView")) : null);
   return [
-    node("div", "summary-band", node("div", "", node("strong", "", publicPreview ? "Public repository snapshot" : data.hosted ? "Hosted mirror" : "Local collector"),
-      node("p", "muted", data.sync.lastRunAt ? `Last run ${longDate(Date.parse(data.sync.lastRunAt), data.window.timeZone)} · ${data.sync.status ?? "unknown"}` : "No collection run recorded.")),
-    node("span", "", data.historyFrom ? `Publication starts ${dateText(data.historyFrom, data.window.timeZone)}` : data.window.timeZone)),
-    panel("Collector coverage", "Partial means some source records or history can be missing. Blank dates indicate an unverified start boundary.",
-      data.coverage.length ? table(["Source", "Evidence", "Repository", "Status", "From", "Through"], data.coverage.map((entry) => [
-        entry.source, entry.kind, repoLabel(data, entry.repository), node("span", "tag", entry.status),
-        entry.from === null ? "—" : longDate(entry.from, data.window.timeZone), longDate(entry.through, data.window.timeZone),
-      ])) : empty("No source coverage recorded", data.hosted ? "Publish coverage from a current collector." : "Run overview sync to inspect collector coverage.")),
+    overview,
+    panel("Collector coverage", "",
+      data.coverage.length ? coverageTable(data) :
+        empty("No source coverage recorded", data.hosted ? "Publish coverage from a current collector." : "Run overview sync to inspect collector coverage.")),
     data.sync.warnings.length ? panel("Collection messages", "Latest recorded diagnostics",
-      node("ul", "", ...data.sync.warnings.map((warning) => node("li", "", warning)))) : null,
+      node("ul", "diagnostics", ...data.sync.warnings.map((warning) => node("li", "", warning)))) : null,
     panel("Evidence explorer", "Inspect source records by integration type",
       picker("Event kind", [{ key: "", label: "Engineering activity" }, ...["all", "ci", "deployment", "incident", "release", "issue", "reopen", "test",
-        "dependency", "vulnerability", "session", "turn", "tool", "intervention", "file", "size", "edge"].map((key) => ({ key, label: key }))],
-      params.get("kind"), (key) => navigate({ kind: key || null, page: null })),
+        "dependency", "vulnerability", "session", "turn", "tool", "intervention", "file", "size", "edge"].map((key) => ({
+          key, label: evidenceNames[key as Coverage["kind"]] ?? key.replace(/^./, (letter) => letter.toUpperCase()),
+        }))], params.get("kind"), (key) => navigate({ kind: key || null, page: null })),
       ...evidenceBody(data, (page) => navigate({ page: String(page) }))),
   ];
 }
@@ -624,11 +726,22 @@ function renderHeading(data?: Analytics): void {
   const view = views[active];
   const heading = data && active === "portfolio" && params.has("project")
     ? data.projects.find((entry) => entry.id === params.get("project"))?.name ?? view.title : view.title;
-  const formatting = (day: string) => dateText(Date.parse(day + "T12:00:00Z"));
-  byId("heading").replaceChildren(node("div", "page-head", node("div", "", node("div", "kicker", view.kicker),
-    node("h1", "", heading), node("p", "", view.description)),
-    data ? node("div", "range-meta", node("b", "", `${formatting(data.window.startDayKey)} – ${formatting(data.window.endDayKey)}, ${data.window.endDayKey.slice(0, 4)}`),
-      `Prior · ${formatting(data.previous.startDayKey)} – ${formatting(data.previous.endDayKey)}`) : null));
+  byId("heading").replaceChildren(node("div", "page-head", node("div", "", node("h1", "", heading), node("p", "", view.description)),
+    data ? node("div", "range-meta",
+      node("b", "", periodLabel(data.window.startDayKey, data.window.endDayKey)),
+      node("span", "", "Prior · ", periodLabel(data.previous.startDayKey, data.previous.endDayKey))) : null));
+}
+function revealSelectedView(): void {
+  const navigation = byId("navigation");
+  const selected = navigation.querySelector<HTMLElement>("[aria-current=page]");
+  if (selected && navigation.scrollWidth > navigation.clientWidth) {
+    navigation.scrollLeft = Math.max(0, selected.offsetLeft - (navigation.clientWidth - selected.offsetWidth) / 2);
+  }
+  updateNavigationEdges(navigation);
+}
+function updateNavigationEdges(navigation: HTMLElement): void {
+  navigation.toggleAttribute("data-more-before", navigation.scrollLeft > 1);
+  navigation.toggleAttribute("data-more-after", navigation.scrollWidth - navigation.clientWidth - navigation.scrollLeft > 1);
 }
 function renderNavigation(): void {
   const navigation = byId("navigation");
@@ -650,52 +763,86 @@ function renderNavigation(): void {
     if (active === view) link.setAttribute("aria-current", "page");
     navigation.append(link);
   }
+  revealSelectedView();
+  const notice = byId<HTMLAnchorElement>("preview-mode");
+  notice.hidden = !publicPreview;
+  if (publicPreview) {
+    const scope = new URLSearchParams(params);
+    scope.set("view", "sources");
+    for (const key of ["kind", "metric", "page", "session"]) scope.delete(key);
+    notice.href = `#${scope}`;
+  }
   byId("breadcrumb").textContent = navNames[active];
   document.title = `OverView · ${navNames[active]}`;
 }
 function renderFilters(data?: Analytics): void {
   const filters = byId<HTMLFormElement>("filters");
-  filters.replaceChildren();
-  const ranges = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]];
-  const segmented = node("div", "segmented", ...ranges.map(([days = "30", label = "30 days"]) => {
+  const focused = filters.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.filter : undefined;
+  const ranges = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]] as const;
+  const segmented = node("div", "segmented", ...ranges.map(([days, label]) => {
     const control = button(label, () => navigate({ days, from: null, to: null, page: null, day: null }), "");
+    control.dataset.filter = `days-${days}`;
     control.setAttribute("aria-pressed", String(!params.has("from") && (params.get("days") ?? defaultDays) === days));
     return control;
   }));
+  segmented.setAttribute("role", "group");
   segmented.setAttribute("aria-label", "Date presets");
-  filters.append(segmented);
-  if (data) {
-    const any = (label: string) => ({ key: "", label });
-    filters.append(picker("Project", [any("All projects"), ...data.projects.map((entry) => ({ key: entry.id, label: entry.name }))],
-      params.get("project"), (key) => navigate({ project: key || null, repository: null, page: null })));
-    filters.append(picker("Repository", [any("All repositories"), ...data.repositories.map((entry) => ({ key: entry.key, label: entry.label }))],
-      params.get("repository"), (key) => navigate({ repository: key || null, page: null })));
-    if (active === "agents") {
-      const choices = (key: "harness" | "model") => [...new Set([
-        ...data.models.map((entry) => entry[key]), ...(params.get(key) ? [params.get(key)!] : []),
-      ])].map((value) => ({ key: value, label: value }));
-      filters.append(picker("Harness", [any("All harnesses"), ...choices("harness")], params.get("harness"), (key) =>
-        navigate({ harness: key || null, model: null, session: null, page: null })));
-      filters.append(picker("Model", [any("All models"), ...choices("model")], params.get("model"), (key) =>
-        navigate({ model: key || null, session: null, page: null })));
-    }
+  const presets = node("div", "filter-field filter-period", node("span", "filter-label", "Period"), segmented);
+  const selections = node("div", "filter-scope");
+  const dimensions = node("div", "filter-dimensions");
+  const any = (label: string) => ({ key: "", label });
+  const field = (label: string, key: string, entries: readonly { key: string; label: string }[], update: (value: string | null) => void) => {
+    const control = picker(label, entries, params.get(key), (value) => update(value || null));
+    control.className = "filter-field filter-select";
+    const select = control.querySelector("select")!;
+    select.dataset.filter = key;
+    select.disabled = !data;
+    return control;
+  };
+  selections.append(
+    field("Project", "project", [any("All projects"), ...(data?.projects ?? []).map((entry) => ({ key: entry.id, label: entry.name }))],
+      (project) => navigate({ project, repository: null, page: null })),
+    field("Repository", "repository", [any("All repositories"), ...(data?.repositories ?? []).map((entry) => ({ key: entry.key, label: entry.label }))],
+      (repository) => navigate({ repository, page: null })),
+  );
+  if (active === "agents") {
+    const choices = (key: "harness" | "model") => [...new Set([
+      ...(data?.models ?? []).map((entry) => entry[key]), ...(params.get(key) ? [params.get(key)!] : []),
+    ])].map((value) => ({ key: value, label: value }));
+    dimensions.append(
+      field("Harness", "harness", [any("All harnesses"), ...choices("harness")], (harness) =>
+        navigate({ harness, model: null, session: null, page: null })),
+      field("Model", "model", [any("All models"), ...choices("model")], (model) =>
+        navigate({ model, session: null, page: null })),
+    );
   }
+
   const from = node("input");
   const to = node("input");
   from.type = to.type = "date";
+  from.dataset.filter = "from";
+  to.dataset.filter = "through";
   if (publicPreview) from.max = to.max = workspaceToday();
   from.required = to.required = true;
   from.value = data?.window.startDayKey ?? params.get("from") ?? "";
   to.value = data?.window.endDayKey ?? params.get("to") ?? "";
-  const range = node("div", "filter-range", node("label", "", "From", from), node("label", "", "Through", to));
-  const apply = node("button", "action", "Apply");
+  const apply = node("button", "action filter-apply", "Apply dates");
   apply.type = "submit";
-  range.append(apply);
-  filters.append(range);
+  apply.dataset.filter = "apply";
+  const range = node("div", "filter-range", node("label", "filter-field", "From", from),
+    node("label", "filter-field", "Through", to), apply);
+
+  filters.replaceChildren(node("div", "filter-primary", presets, selections, range),
+    ...(dimensions.childElementCount ? [dimensions] : []));
   filters.onsubmit = (event) => {
     event.preventDefault();
     navigate({ from: from.value, to: to.value, days: null, page: null, day: null });
   };
+  if (focused) {
+    for (const control of filters.querySelectorAll<HTMLElement>("[data-filter]")) {
+      if (control.dataset.filter === focused) control.focus({ preventScroll: true });
+    }
+  }
 }
 function render(data: Analytics): void {
   current = data;
@@ -705,16 +852,10 @@ function render(data: Analytics): void {
   byId("account").hidden = !data.hosted;
   byId("classic").hidden = publicPreview;
   byId("private-sign-in").hidden = !publicPreview;
-  byId("mode").textContent = publicPreview ? "Public preview" : data.hosted ? "Hosted mirror" : "Local workspace";
+  byId("mode").textContent = publicPreview ? "Public GitHub data" : data.hosted ? "Hosted mirror" : "Local workspace";
   byId("footer-note").textContent = `${data.window.timeZone} · ${publicPreview ? "Public preview evidence" : data.hosted ? "Published evidence" : "Local ledger"}`;
   const content = byId("content");
   content.replaceChildren();
-  if (publicPreview) {
-    content.append(node("div", "summary-band preview-notice",
-      node("div", "", node("strong", "", "Public preview"),
-        node("p", "muted", "Read-only snapshot of public GitHub activity and source measurements for OverView.")),
-      safeLink("View source", "https://github.com/Steve-XYZ/OverView")));
-  }
   if (data.historyFrom !== null && data.window.fromMs < data.historyFrom) {
     content.append(node("div", "summary-band", "This window starts before the available publication history.",
       button("Review coverage", () => navigate({ view: "sources" }), "plain")));
@@ -727,6 +868,7 @@ function render(data: Analytics): void {
   for (const child of renderView[active](data)) if (child) content.append(child);
 }
 async function load(): Promise<void> {
+  const previousView = active;
   params = new URLSearchParams(location.hash.slice(1));
   const raw = params.get("view") ?? "overview";
   active = Object.hasOwn(views, raw) ? raw as View : "overview";
@@ -740,9 +882,11 @@ async function load(): Promise<void> {
   const status = byId("status");
   status.className = "status";
   const content = byId("content");
-  clearCharts();
-  content.replaceChildren();
-  renderFilters(current);
+  if (!current || previousView !== active) {
+    clearCharts();
+    content.replaceChildren();
+    renderFilters(current);
+  }
   status.textContent = "Reading engineering evidence…";
   try {
     const query = new URLSearchParams(params);
@@ -769,6 +913,8 @@ async function load(): Promise<void> {
     render(data);
   } catch (error) {
     if (abort.signal.aborted) return;
+    clearCharts();
+    content.replaceChildren();
     status.className = "status error";
     status.textContent = error instanceof Error ? error.message : "Could not read the evidence ledger.";
   } finally {
@@ -777,8 +923,8 @@ async function load(): Promise<void> {
 }
 function savedViews(): void {
   let views: { title: string; hash: string }[] = [];
-  try { views = JSON.parse(localStorage.getItem(publicPreview ? "overview-preview-saved-views" : "overview-saved-views") ?? "[]") as typeof views; } catch { /* Ignore unreadable preferences. */ }
-  const save = () => localStorage.setItem(publicPreview ? "overview-preview-saved-views" : "overview-saved-views", JSON.stringify(views.slice(0, 30)));
+  try { views = JSON.parse(localStorage.getItem(savedViewsKey) ?? "[]") as typeof views; } catch { /* Ignore unreadable preferences. */ }
+  const save = () => localStorage.setItem(savedViewsKey, JSON.stringify(views.slice(0, 30)));
   const name = node("input");
   name.maxLength = 80;
   name.placeholder = navNames[active];
@@ -814,4 +960,7 @@ byId("close-details").addEventListener("click", () => dialog.close());
 dialog.addEventListener("close", () => dialogController?.abort());
 document.querySelector(".skip")?.addEventListener("click", (event) => { event.preventDefault(); byId("workspace-main").focus(); });
 window.addEventListener("hashchange", () => { void load(); });
+const navigation = byId("navigation");
+navigation.addEventListener("scroll", () => updateNavigationEdges(navigation), { passive: true });
+new ResizeObserver(revealSelectedView).observe(navigation);
 void load();

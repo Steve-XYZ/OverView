@@ -115,3 +115,74 @@ test("the preview root renders real evidence and lets readers drill into it", as
   await expect(page.getByRole("dialog").getByRole("table")).toBeVisible();
   await expect(page.getByRole("dialog").getByRole("link").first()).toHaveAttribute("href", /^https:\/\/github\.com\/Steve-XYZ\/OverView\/pull\//i);
 });
+
+test("public source filters stay aligned, including when the toolbar wraps", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/preview#view=sources&from=2026-01-01&to=2026-12-08`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByRole("heading", { name: "Sources & coverage" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Public repository snapshot" })).toBeVisible();
+  await expect(page.getByLabel("From", { exact: true })).toHaveValue("2026-01-01");
+  await expect(page.getByLabel("Through", { exact: true })).toHaveValue("2026-12-08");
+  await page.evaluate(() => document.fonts.ready);
+  await capture(page, "13-public-sources.jpg");
+
+  for (const width of [1728, 1440, 1280, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const layout = await page.getByRole("form", { name: "Analytical filters" }).evaluate((form) => {
+      const bounds = (selector: string) => {
+        const { bottom, height } = form.querySelector(selector)!.getBoundingClientRect();
+        return { bottom: Math.round(bottom), height: Math.round(height) };
+      };
+      return {
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        period: bounds(".segmented"), project: bounds("[data-filter=project]"), repository: bounds("[data-filter=repository]"),
+        from: bounds("[data-filter=from]"), through: bounds("[data-filter=through]"), apply: bounds("[data-filter=apply]"),
+      };
+    });
+    expect(layout.overflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    for (const control of [layout.period, layout.project, layout.repository, layout.from, layout.through, layout.apply]) {
+      expect(control.height, `${width}px control height`).toBe(40);
+    }
+    expect(layout.project.bottom).toEqual(layout.repository.bottom);
+    expect(layout.from.bottom).toEqual(layout.through.bottom);
+    if (width >= 390) expect(layout.apply.bottom).toEqual(layout.through.bottom);
+    else expect(layout.apply.bottom).toBeGreaterThan(layout.through.bottom);
+    if (width >= 1280) {
+      expect(layout.period.bottom).toEqual(layout.project.bottom);
+      expect(layout.project.bottom).toEqual(layout.from.bottom);
+    }
+  }
+
+  await page.setViewportSize({ width: 390, height: 920 });
+  const navigation = page.getByRole("navigation", { name: "Analytical views" });
+  const selectedView = navigation.getByRole("link", { name: "Sources" });
+  await expect(selectedView).toBeInViewport({ ratio: 1 });
+  await expect(navigation).toHaveAttribute("data-more-before", "");
+  await capture(page, "14-public-sources-mobile.jpg");
+  const filters = page.getByRole("group", { name: "Filter sources by coverage" });
+  const complete = filters.getByRole("button", { name: /^Complete/ });
+  const coverage = page.locator(".coverage-list");
+  const all = await coverage.locator("tbody tr").count();
+  await complete.click();
+  await expect(complete).toHaveAttribute("aria-pressed", "true");
+  await expect(coverage.locator("[data-coverage]:not([data-coverage=complete])")).toHaveCount(0);
+  expect(await coverage.locator("tbody tr").count()).toBeLessThan(all);
+  await filters.getByRole("button", { name: /^All / }).click();
+  await expect(coverage.locator("tbody tr")).toHaveCount(all);
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("button", { name: "Switch color theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(audit.violations.map((entry) => ({ id: entry.id, nodes: entry.nodes.map((node) => node.target) }))).toEqual([]);
+  await capture(page, "15-public-sources-light.jpg");
+
+  await page.getByLabel("From", { exact: true }).fill("2026-09-01");
+  await page.getByRole("button", { name: "Apply dates" }).click();
+  await expect(page).toHaveURL(/from=2026-09-01/);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByRole("button", { name: "Apply dates" })).toBeFocused();
+});
