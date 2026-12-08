@@ -4,7 +4,7 @@ import { MS_PER_DAY } from "../../domain/time.ts";
 import type { RepositoryRecord } from "../../domain/types.ts";
 import { num, record, str, type Evidence } from "../../intelligence/evidence.ts";
 import { opaque } from "../../intelligence/redaction.ts";
-import type { Db } from "../../store/db.ts";
+import { transaction, type Db } from "../../store/db.ts";
 import { storeEvidence } from "../../store/intelligence.ts";
 import { runOrThrow } from "../exec.ts";
 import { createExcludeFilter } from "../paths.ts";
@@ -52,8 +52,15 @@ export async function collectCodebase(db: Db, repo: RepoConfig, repository: Repo
       events.push({ ...common, id: opaque(`${repository.key}:${key}`), kind: "file", at: Date.parse(day),
         label: module, text: { module }, numbers: { changes, additions, deletions } });
     }
-    storeEvidence(db, events, [{ source: "codebase", kind: "file", repository: repository.key,
-      from: scanStart, through: observedThrough, status: "partial" }]);
+    transaction(db, () => {
+      const current = new Set(events.map((event) => event.id));
+      const missing = db.prepare(`SELECT id FROM intelligence_event WHERE source = 'codebase' AND kind = 'file'
+        AND repository = ? AND at BETWEEN ? AND ? AND json_type(record, '$.numbers.changes') = 'integer'`)
+        .all(repository.key, scanStart, observedThrough).flatMap(({ id }) => typeof id === "string" && !current.has(id)
+          ? [{ source: "codebase" as const, kind: "file" as const, id }] : []);
+      storeEvidence(db, events, [{ source: "codebase", kind: "file", repository: repository.key,
+        from: scanStart, through: observedThrough, status: "partial" }], missing);
+    }, "immediate");
   } catch {
     warnings.push(`Git module history could not be analyzed for ${repository.slug ?? "a local checkout"}.`);
   }

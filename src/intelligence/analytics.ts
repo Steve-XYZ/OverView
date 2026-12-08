@@ -1,7 +1,7 @@
 import type { LedgerFacts } from "../domain/facts.ts";
 import { addDaysToDayKey, localDayKey, startOfLocalDayMs } from "../domain/time.ts";
 import { createRangeWindow, type MetricWindow } from "../metrics/window.ts";
-import { emptyExtension, type Coverage, type Evidence, type Project } from "./evidence.ts";
+import { emptyExtension, nativeReplacesT3Turn, type Coverage, type Evidence, type Project } from "./evidence.ts";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -212,11 +212,14 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
     ? query.repository === null && query.project === null
     : scopeSet.has(repository);
   const sessionsById = new Map(extension.events.filter((event) => event.kind === "session").map((event) => [event.id, event]));
+  const linkedTurns = new Set(extension.events.flatMap((event) => event.kind === "turn" && event.source === "t3" && event.text.nativeSession
+    ? [`${event.text.nativeSession}:${event.at}`] : []));
+  const nativeTurns = Map.groupBy(extension.events.filter((event): event is Evidence<"turn"> => event.kind === "turn" && event.source !== "t3" &&
+    linkedTurns.has(`${event.text.session}:${event.at}`)), (event) => `${event.text.session}:${event.at}`);
   const hasAgentFilter = query.harness !== null || query.model !== null;
   const events = extension.events.filter((event) => {
     if (event.kind === "turn" && event.source === "t3" && event.text.nativeSession) {
-      const native = sessionsById.get(event.text.nativeSession);
-      if (native?.source === "codex" || native?.source === "claude" || native?.source === "opencode") return false;
+      if (nativeTurns.get(`${event.text.nativeSession}:${event.at}`)?.some((turn) => nativeReplacesT3Turn(turn, event))) return false;
     }
     const sessionId = "session" in event.text ? event.text.session : undefined;
     const session = event.kind === "session" ? event : sessionId ? sessionsById.get(sessionId) : undefined;
@@ -396,8 +399,14 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
     cohorts.set("testCoverage", latest(of("coverage"), window.toMs).flatMap((entry) =>
       entry.numbers.covered === undefined || entry.numbers.total === undefined ? [] :
         [eventRow(entry, entry.numbers.covered, entry.numbers.total)]));
-    const scans = new Map(latest(of("advisoryScan"), window.toMs).map((entry) => [entry.repository, entry]));
-    const advisories = latest(of("vulnerability"), window.toMs).filter((entry) => entry.at >= (scans.get(entry.repository)?.at ?? 0));
+    const scanKey = (entry: Evidence) => JSON.stringify([entry.repository, entry.source]);
+    const scans = new Map([...Map.groupBy(of("advisoryScan"), (entry) => entry.source).values()]
+      .flatMap((group) => latest(group, window.toMs)).map((entry) => [scanKey(entry), entry]));
+    const advisories = [...Map.groupBy(of("vulnerability"), (entry) => entry.source).values()]
+      .flatMap((group) => latest(group, window.toMs)).filter((entry) => {
+        const scan = scans.get(scanKey(entry));
+        return !scan || entry.at > scan.at || (entry.at === scan.at && entry.text.snapshot === scan.text.snapshot);
+      });
     cohorts.set("vulnerabilities", [
       ...advisories.map((entry) => eventRow(entry)),
       ...[...scans.values()].filter((entry) => entry.numbers.count === 0).map((entry) => eventRow(entry, 0)),

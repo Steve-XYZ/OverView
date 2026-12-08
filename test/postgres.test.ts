@@ -149,13 +149,26 @@ describe("production SQL on PostgreSQL", { skip: url === undefined, timeout: 120
     assert.deepEqual((await store.readIntelligence!(ada.id, range)).events.map((event) => event.id).sort(), ["opaque-fallback", "opaque-native"]);
     assert.deepEqual((await store.readIntelligence!(grace.id, range)).events.map((event) => event.id), ["opaque-fallback"]);
 
-    for (const [user, expected] of [[ada, 0], [grace, 1]] as const) {
+    const adaCookie = cookieHeader(await createSessionCookie(ada.id, secret, NOW));
+    const headOnly = await handleIntelligence(new Request("https://overview.example/api/intelligence?metric=input", {
+      headers: { cookie: adaCookie },
+    }), { store, sessionSecret: secret, now: NOW });
+    assert.equal(headOnly.status, 200);
+    assert.equal((await headOnly.json()).evidence.rows[0]?.source, "t3");
+
+    await store.putLedger(ada.id, "native-turns", changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "codex", kind: "turn", id: "opaque-native-turn", repository: null, at: NOW - 1000,
+      label: "turn", url: null, text: { session: "opaque-native" }, numbers: { input: 35 },
+    }] } }));
+    for (const [user, source] of [[ada, "codex"], [grace, "t3"]] as const) {
       const cookie = cookieHeader(await createSessionCookie(user.id, secret, NOW));
       const response = await handleIntelligence(new Request("https://overview.example/api/intelligence?metric=input", {
         headers: { cookie },
       }), { store, sessionSecret: secret, now: NOW });
       assert.equal(response.status, 200);
-      assert.equal((await response.json()).evidence.total, expected);
+      const evidence = (await response.json()).evidence;
+      assert.equal(evidence.total, 1);
+      assert.equal(evidence.rows[0]?.source, source);
     }
   });
 

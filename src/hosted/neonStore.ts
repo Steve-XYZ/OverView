@@ -303,7 +303,7 @@ export function createSqlStore(connect: () => Sql): HostedStore {
                   AND (v.record->'text'->>'session' = e.id OR (v.kind = 'turn' AND v.record->'text'->>'nativeSession' = e.id))
               ))))
           ORDER BY e.source, e.kind, e.id, p.published_at DESC, e.collector_id`,
-      ]);
+      ], { isolationLevel: "RepeatableRead", readOnly: true });
       const coverage: Coverage[] = [];
       const projects = new Map<string, Project>();
       for (const row of metadata as Row[]) {

@@ -189,4 +189,8 @@ CREATE TABLE intelligence_cursor (
 );
 `,
   },
+  {
+    name: "0004_intelligence_snapshot_lookup",
+    sql: `CREATE INDEX intelligence_event_snapshot_idx ON intelligence_event (kind, repository, source, at DESC);`,
+  },
 ];

@@ -1,7 +1,7 @@
 /** Thin wrapper over child processes. The only place ingestion shells out. */
 
 import { spawn } from "node:child_process";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 
 export interface RunOptions {
@@ -43,7 +43,7 @@ export async function run(
     const env = Object.fromEntries(Object.entries(originalEnv).filter(([key]) => key.toUpperCase() !== "PATH"));
     env.PATH = directories.join(delimiter);
     const executable = resolveExecutable(command, env, workingDirectory, options.cwd !== undefined);
-    const child = spawn(executable.path, [...args], {
+    const child = spawn(spawnPath(executable), [...args], {
       argv0: executable.invocation,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       env,
@@ -76,6 +76,19 @@ export async function run(
     if (options.stdin !== undefined) child.stdin.end(options.stdin);
     else child.stdin.end();
   });
+}
+
+function spawnPath(executable: ReturnType<typeof resolveExecutable>): string {
+  if (process.platform === "win32" || executable.path === executable.invocation) return executable.path;
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(executable.path, "r");
+    const magic = Buffer.alloc(2);
+    if (readSync(descriptor, magic, 0, magic.length, 0) === 2 && magic.toString() === "#!" &&
+        realpathSync(executable.invocation) === executable.path) return executable.invocation;
+  } catch { /* Fall back to the checked executable when its header or alias cannot be read. */ }
+  finally { if (descriptor !== undefined) closeSync(descriptor); }
+  return executable.path;
 }
 
 /** Validate the resolved file and keep the invocation path for multicall binaries. */

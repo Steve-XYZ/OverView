@@ -141,6 +141,7 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
     const cursor = db.prepare("SELECT state FROM intelligence_cursor WHERE source='github' AND file=?").get(cacheKey);
     const olderSuccesses = record(JSON.parse(String(cursor?.state ?? "{}")));
     const retained = new Map<string, number>();
+    let statusFailures = false;
     const deployments = await read(`${prefix}/deployments?per_page=100`);
     for (const value of deployments) {
       const deployment = record(value);
@@ -150,7 +151,13 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
       const existing = known.get(id);
       let success = existing?.at ?? timestamp(olderSuccesses[id]);
       if (success === undefined) {
-        const statuses = await read(`${prefix}/deployments/${deploymentId}/statuses?per_page=100`);
+        let statuses: unknown[];
+        try {
+          statuses = await read(`${prefix}/deployments/${deploymentId}/statuses?per_page=100`);
+        } catch {
+          statusFailures = true;
+          continue;
+        }
         for (const value of statuses) {
           const status = record(value);
           const at = timestamp(status.created_at);
@@ -175,6 +182,7 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
         text: { environment: "production", ...(sha === undefined ? {} : { sha }) },
         numbers: committedAt === undefined ? {} : { committedAt } });
     }
+    if (statusFailures) warnings.push(`Some GitHub deployment status histories could not be read for ${slug}.`);
     db.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('github', ?, 0, '', ?)
       ON CONFLICT(source, file) DO UPDATE SET state=excluded.state`).run(cacheKey, JSON.stringify(Object.fromEntries(retained)));
     return { events, complete: false };

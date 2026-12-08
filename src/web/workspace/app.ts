@@ -208,6 +208,7 @@ function evidenceBody(data: Analytics, select: (page: number) => void): Child[] 
   ];
 }
 async function inspect(options: Record<string, string>, page = 0): Promise<void> {
+  if (byId("content").inert || new URLSearchParams(location.hash.slice(1)).toString() !== params.toString()) return;
   const request = new URLSearchParams(params);
   if (active !== "agents") for (const key of ["harness", "model"]) request.delete(key);
   for (const key of ["metric", "day", "kind", "hour", "weekday", "session", "page", "module"]) request.delete(key);
@@ -537,9 +538,12 @@ function agents(data: Analytics): Child[] {
   ];
 }
 
+function inspectModule(module: string, repository: string | null): void {
+  void inspect({ kind: "file", module, ...(repository === null ? {} : { repository }) });
+}
 function moduleTable(data: Analytics, modules: Analytics["code"]["hotspots"]): HTMLElement {
   return table(["Module", "Repository", "Changes", "Churn", "Code lines", "scc complexity", "Max cyclomatic", "Functions ≥15"], modules.map((entry) => [
-    button(entry.module, () => { void inspect({ kind: "file", module: entry.module }); }, "metric-link"), repoLabel(data, entry.repository),
+    button(entry.module, () => inspectModule(entry.module, entry.repository), "metric-link"), repoLabel(data, entry.repository),
     text(entry.changes), text(entry.churn), text(entry.lines), text(entry.complexity), text(entry.cyclomatic), text(entry.complexFunctions),
   ]), undefined, { numeric: [2, 3, 4, 5, 6, 7], scrollLabel: "Frequently changed modules" });
 }
@@ -550,10 +554,11 @@ function codebase(data: Analytics): Child[] {
   const exact = data.code.hotspots.some((module) => module.cyclomatic !== null);
   const points = data.code.hotspots.flatMap((module) => {
     const value = exact ? module.cyclomatic : module.complexity;
-    return value === null ? [] : [{ name: module.module, key: module.module, value: [module.changes, value, module.lines ?? 1] as [number, number, number] }];
+    return value === null ? [] : [{ name: module.module, key: JSON.stringify([module.module, module.repository]),
+      value: [module.changes, value, module.lines ?? 1] as [number, number, number] }];
   });
   if (points.length) scatter(hotspot, "Changes versus module complexity", ["Observed changes", exact ? "Max cyclomatic" : "scc complexity"], points,
-    (name) => { void inspect({ kind: "file", module: name }); });
+    (key) => { const [name, repository] = JSON.parse(key) as [string, string | null]; inspectModule(name, repository); });
   if (data.code.languages.length) chart(languages, "Code lines by repository and language", {
     color: palettes,
     series: [{ type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, left: 0, right: 0, top: 0, bottom: 0,
@@ -936,9 +941,10 @@ function renderFilters(data?: Analytics): void {
     }
   }
 }
-function render(data: Analytics): void {
-  const focusedPanelSelect = document.activeElement instanceof HTMLSelectElement && byId("content").contains(document.activeElement)
-    ? document.activeElement.id : "";
+function focusedPanelSelect(): string {
+  return document.activeElement instanceof HTMLSelectElement && byId("content").contains(document.activeElement) ? document.activeElement.id : "";
+}
+function render(data: Analytics, focusId = focusedPanelSelect()): void {
   current = data;
   clearCharts();
   renderHeading(data);
@@ -949,6 +955,7 @@ function render(data: Analytics): void {
   byId("mode").textContent = publicPreview ? "Public GitHub data" : data.hosted ? "Hosted mirror" : "Local workspace";
   byId("footer-note").textContent = `${data.window.timeZone} · ${publicPreview ? "Public preview evidence" : data.hosted ? "Published evidence" : "Local ledger"}`;
   const content = byId("content");
+  content.inert = false;
   content.replaceChildren();
   if (data.historyFrom !== null && data.window.fromMs < data.historyFrom) {
     content.append(node("div", "summary-band", "This window starts before the available publication history.",
@@ -960,7 +967,7 @@ function render(data: Analytics): void {
     button("Sources", () => navigate({ view: "sources" }), "plain")));
   }
   for (const child of renderView[active](data)) if (child) content.append(child);
-  if (focusedPanelSelect) document.getElementById(focusedPanelSelect)?.focus({ preventScroll: true });
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
 }
 async function load(): Promise<void> {
   const previousView = active;
@@ -977,6 +984,9 @@ async function load(): Promise<void> {
   const status = byId("status");
   status.className = "status";
   const content = byId("content");
+  const focusId = previousView === active ? focusedPanelSelect() : "";
+  content.inert = true;
+  if (dialog.open) dialog.close();
   if (!current || previousView !== active) {
     clearCharts();
     content.replaceChildren();
@@ -1005,7 +1015,7 @@ async function load(): Promise<void> {
       throw new Error(message);
     }
     status.textContent = "";
-    render(data);
+    render(data, document.activeElement === document.body || focusedPanelSelect() === focusId ? focusId : "");
   } catch (error) {
     if (abort.signal.aborted) return;
     clearCharts();
@@ -1013,7 +1023,10 @@ async function load(): Promise<void> {
     status.className = "status error";
     status.textContent = error instanceof Error ? error.message : "Could not read the evidence ledger.";
   } finally {
-    if (!abort.signal.aborted) main.setAttribute("aria-busy", "false");
+    if (!abort.signal.aborted) {
+      content.inert = false;
+      main.setAttribute("aria-busy", "false");
+    }
   }
 }
 function savedViews(): void {
@@ -1047,7 +1060,7 @@ try {
 byId("theme").addEventListener("click", () => {
   root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
   try { localStorage.setItem("overview-workspace-theme", root.dataset.theme); } catch { /* Session theme still applies. */ }
-  if (current) render(current);
+  if (current && !byId("content").inert) render(current);
 });
 byId("saved").addEventListener("click", savedViews);
 byId("definitions").addEventListener("click", definitions);

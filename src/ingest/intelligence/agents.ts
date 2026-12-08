@@ -5,7 +5,7 @@ import { join, relative, isAbsolute } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { boundedLines } from "./lines.ts";
 import type { OverviewConfig } from "../../config/config.ts";
-import { num, record, str, timestamp, type Evidence, type EvidenceSource } from "../../intelligence/evidence.ts";
+import { nativeReplacesT3Turn, num, record, str, timestamp, type Evidence, type EvidenceSource } from "../../intelligence/evidence.ts";
 import { opaque } from "../../intelligence/redaction.ts";
 import { transaction, type Db } from "../../store/db.ts";
 import { storeEvidence } from "../../store/intelligence.ts";
@@ -356,16 +356,14 @@ function collectOpenCode(target: Db, db: DatabaseSync, scope: Scope,
     if ((row.type ?? data.type) === "compaction") push({ ...common, kind: "compaction", label: "Context compacted", text: { session: head.id }, numbers: {} });
   }
   storeEvidence(target, batch);
-  transaction(target, () => {
-    const save = target.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('opencode', ?, ?, '', '{}')
-      ON CONFLICT(source, file) DO UPDATE SET position=MAX(intelligence_cursor.position, excluded.position)`);
-    save.run(messageKey, messageWatermark);
-    save.run(partKey, partWatermark);
-  });
+  const save = target.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('opencode', ?, ?, '', '{}')
+    ON CONFLICT(source, file) DO UPDATE SET position=excluded.position`);
+  save.run(messageKey, messageWatermark);
+  save.run(partKey, partWatermark);
   return written;
 }
 
-export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: ReadonlySet<string>): number {
+export function collectT3(target: Db, db: DatabaseSync, scope: Scope): number {
   const v2 = db.prepare("SELECT 1 FROM pragma_table_info('orchestration_events') WHERE name='application_event_version'").get();
   const table = v2 ? "orchestration_events" : "orchestration_v2_events";
   const idColumn = v2 ? "stream_id" : "thread_id";
@@ -380,6 +378,8 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
   const heads = new Map<string, SessionState>();
   const observed = new Map<string, Evidence>();
   const superseded = new Set<string>();
+  const nativeTurns = target.prepare(`SELECT record FROM intelligence_event WHERE kind = 'turn' AND source IN ('codex','claude','opencode')
+    AND at = ? AND json_extract(record, '$.text.session') = ?`);
   for (const row of db.prepare(`SELECT ${idColumn} AS thread, event_id, event_type, payload_json, occurred_at,
     ${v2 ? "metadata_json" : "driver"} AS meta FROM ${table} WHERE
     event_type IN ('thread.created','thread.metadata-updated','thread.pull-request-synced','provider-turn.updated',
@@ -409,7 +409,8 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
           label: "Explicit pull request link", url: prUrl ?? null, text: { session: id, target: targetKey, outcome: "verified" }, numbers: {} });
       }
     }
-    if (row.event_type === "provider-turn.updated" && data.promptDropped !== true && timestamp(data.completedAt) !== undefined) {
+    const completedAt = timestamp(data.completedAt);
+    if (row.event_type === "provider-turn.updated" && data.promptDropped !== true && completedAt !== undefined) {
       const model = tags(data.model) ?? head.model;
       const provider = tags(v2 ? parse(row.meta).driver : row.meta);
       const nativeRef = record(data.nativeThreadRef);
@@ -417,14 +418,16 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
       const adapter = provider === "claudeCode" ? "claude" : provider;
       const turnId = idFor("t3", str(data.id) ?? String(row.event_id));
       const nativeSession = nativeId && (adapter === "claude" || adapter === "codex" || adapter === "opencode") ? idFor(adapter, nativeId) : undefined;
-      if (nativeSession && native.has(nativeSession)) {
+      const fallback: Evidence<"turn"> = { id: turnId, kind: "turn", source: "t3", at: completedAt,
+        repository: head.repository ?? null, label: "Provider turn", url: null, text: compact({ session: id, nativeSession, model, provider }),
+        numbers: { ...usage(data.turnTokenUsage ?? data.tokenUsage, "t3"), ...compact({ duration: elapsed(data.startedAt, data.completedAt) }) } };
+      if (nativeSession && nativeTurns.all(completedAt, nativeSession).some((row) =>
+        nativeReplacesT3Turn(JSON.parse(String(row.record)) as Evidence<"turn">, fallback))) {
         superseded.add(turnId);
         observed.delete(turnId);
       }
       if (superseded.has(turnId)) continue;
-      observed.set(turnId, { id: turnId, kind: "turn", source: "t3", at, repository: head.repository ?? null, label: "Provider turn", url: null,
-        text: compact({ session: id, nativeSession, model, provider }),
-        numbers: { ...usage(data.turnTokenUsage ?? data.tokenUsage, "t3"), ...compact({ duration: elapsed(data.startedAt, data.completedAt) }) } });
+      observed.set(turnId, fallback);
     }
     if (row.event_type === "runtime-request.updated" && data.status === "resolved" &&
         ["approval", "user_input", "command_approval", "file_change_approval"].some((kind) => String(data.kind).includes(kind))) {
@@ -472,13 +475,13 @@ export async function collectAgents(db: Db, config: OverviewConfig): Promise<rea
         const input = new DatabaseSync(path, { readOnly: true });
         try {
           if (source === "opencode") {
-            // Sessions, messages, and parts must come from one read snapshot.
-            input.exec("BEGIN");
-            collectOpenCode(db, input, scope, config.intelligence?.tariffs);
-            input.exec("COMMIT");
-          }
-          else collectT3(db, input, scope, new Set(db.prepare(`SELECT id FROM intelligence_event WHERE kind='session'
-            AND source IN ('codex','claude','opencode')`).all().map((row) => String(row.id))));
+            // Take the ledger lock before reading the provider so concurrent syncs cannot write an older snapshot last.
+            transaction(db, () => {
+              input.exec("BEGIN");
+              collectOpenCode(db, input, scope, config.intelligence?.tariffs);
+              input.exec("COMMIT");
+            }, "immediate");
+          } else collectT3(db, input, scope);
         } finally { input.close(); }
       }
     } catch {

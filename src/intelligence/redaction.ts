@@ -53,6 +53,7 @@ export function publishExtension(extension: Extension, config: OverviewConfig,
         const target = translateTarget(value);
         return target === null ? [] : [[key, target]];
       }
+      if (key === "snapshot" && (event.kind === "advisoryScan" || event.kind === "vulnerability")) return [[key, opaque(value)]];
       if (!allowed.has(key)) return [];
       if (["session", "nativeSession", "parent", "machine"].includes(key)) return [[key, opaque(value)]];
       if (key === "model") return [[key, /^(?:gpt-[0-9]|o[134](?:-|$)|claude-[234]|gemini-[123])[a-z0-9.-]{0,65}$/i.test(value)

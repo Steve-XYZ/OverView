@@ -4,7 +4,7 @@ import { isEvidence, type Coverage, type Evidence, type Extension, type Project 
 
 export function storeEvidence(db: Db, events: readonly Evidence[], coverage: readonly Coverage[] = [],
   superseded: readonly Pick<Evidence, "source" | "kind" | "id">[] = []): void {
-  transaction(db, () => {
+  const write = () => {
     if (superseded.length) {
       const remove = db.prepare("DELETE FROM intelligence_event WHERE source = ? AND kind = ? AND id = ?");
       for (const key of superseded) remove.run(key.source, key.kind, key.id);
@@ -28,12 +28,15 @@ export function storeEvidence(db: Db, events: readonly Evidence[], coverage: rea
       const existing = db.prepare("SELECT record FROM intelligence_coverage WHERE source = ? AND kind = ? AND repository = ?").get(...key);
       const previous = existing ? JSON.parse(String(existing.record)) as Coverage : undefined;
       // Preserve a proven contiguous interval when a short refresh overlaps it.
-      const from = entry.from !== null && previous?.status === "complete" && previous.from !== null &&
-        entry.status === "complete" && entry.from <= previous.through
-        ? Math.min(entry.from, previous.from) : entry.from;
-      seen.run(...key, JSON.stringify({ ...entry, from }));
+      const merged = entry.from !== null && previous?.status === "complete" && previous.from !== null &&
+        entry.status === "complete" && entry.from <= previous.through && previous.from <= entry.through
+        ? { ...entry, from: Math.min(entry.from, previous.from), through: Math.max(entry.through, previous.through) }
+        : entry;
+      seen.run(...key, JSON.stringify(merged));
     }
-  });
+  };
+  if (db.isTransaction) write();
+  else transaction(db, write);
 }
 
 export function readExtension(db: Db, from: number, to: number, projects: readonly Project[] = []): Extension {

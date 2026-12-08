@@ -23,8 +23,8 @@ export const evidenceFields = {
   test: { text: ["category", "outcome", "session"], numbers: ["passed", "failed", "skipped", "duration"] },
   dependency: { text: ["category", "target", "outcome", "snapshot"], numbers: [] },
   dependencyScan: { text: ["snapshot"], numbers: [] },
-  advisoryScan: { text: [], numbers: ["count"] },
-  vulnerability: { text: ["category", "target", "outcome"], numbers: [] },
+  advisoryScan: { text: ["snapshot"], numbers: ["count"] },
+  vulnerability: { text: ["category", "target", "outcome", "snapshot"], numbers: [] },
   edge: { text: ["from", "target", "category", "snapshot"], numbers: [] },
 } as const;
 
@@ -70,6 +70,15 @@ export interface Extension {
 }
 
 export const emptyExtension: Extension = { events: [], coverage: [], projects: [] };
+
+const tokenFields = ["input", "output", "cached", "reasoning"] as const;
+
+export function nativeReplacesT3Turn(native: Evidence<"turn">, fallback: Evidence<"turn">): boolean {
+  return fallback.source === "t3" && (native.source === "codex" || native.source === "claude" || native.source === "opencode") &&
+    fallback.text.nativeSession !== undefined && native.text.session === fallback.text.nativeSession && native.at === fallback.at &&
+    tokenFields.some((field) => fallback.numbers[field] !== undefined) &&
+    Object.entries(fallback.numbers).every(([field, value]) => native.numbers[field as keyof Evidence<"turn">["numbers"]] === value);
+}
 
 export function record(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)

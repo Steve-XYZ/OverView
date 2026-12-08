@@ -299,6 +299,7 @@ test("delivery collection reaches older runs and deployments whose attempts or f
   const recent = iso(base + hour);
   const later = iso(base + 2 * hour);
   const requests: string[] = [];
+  let pendingStatusAvailable = false;
   const read = async (endpoint: string): Promise<unknown[]> => {
     requests.push(endpoint);
     if (endpoint.includes("/jobs?")) return [{ started_at: recent, completed_at: later, conclusion: "success" }];
@@ -320,13 +321,16 @@ test("delivery collection reaches older runs and deployments whose attempts or f
     if (endpoint.includes("/deployments?")) return [51, 52, 53].map((id) => ({ id, production_environment: true, created_at: older }));
     if (endpoint.includes("/deployments/51/statuses")) return [{ state: "success", created_at: recent }];
     if (endpoint.includes("/deployments/52/statuses")) return [recent, older].map((created_at) => ({ state: "success", created_at }));
-    if (endpoint.includes("/deployments/53/statuses")) return [{ state: "pending", created_at: recent }];
+    if (endpoint.includes("/deployments/53/statuses")) {
+      if (!pendingStatusAvailable) throw new Error("Status request failed");
+      return [{ state: "success", created_at: recent }];
+    }
     return [];
   };
   try {
     storeEvidence(db, [event({ kind: "ci", source: "github", id: "acme/service:run:90:2", at: Date.parse(older),
       text: { conclusion: "failure" }, numbers: { attempt: 2, executionStartedAt: base + hour, finishedAt: base + hour * 2 } })]);
-    assert.deepEqual(await collectDelivery(db, repo, "acme/service", [], "dev", base, read), []);
+    assert.match((await collectDelivery(db, repo, "acme/service", [], "dev", base, read)).join(" "), /status histories could not be read/);
     const events = readExtension(db, base, now).events;
     assert.deepEqual(events.filter((entry) => entry.kind === "ci").map((entry) => [entry.id, entry.at]).sort(), [
       ["acme/service:run:90:2", base + hour], ["acme/service:run:90:3", base + 2 * hour], ["acme/service:run:91:1", base],
@@ -336,11 +340,14 @@ test("delivery collection reaches older runs and deployments whose attempts or f
     assert.ok(!requests.some((url) => url.includes("/actions/runs/90/attempts/1")));
 
     requests.length = 0;
+    pendingStatusAvailable = true;
     await collectDelivery(db, repo, "acme/service", [], "dev", base, read);
     assert.ok(!requests.some((url) => url.includes("/deployments/51/statuses") || url.includes("/deployments/52/statuses")));
+    assert.ok(requests.some((url) => url.includes("/deployments/53/statuses")));
     await collectDelivery(db, repo, "acme/service", [], "dev", Date.parse(older), read);
     const extended = readExtension(db, 0, now).events;
     assert.equal(extended.find((entry) => entry.id === "acme/service:deployment:52")?.at, Date.parse(older));
+    assert.equal(extended.find((entry) => entry.id === "acme/service:deployment:53")?.at, base + hour);
   } finally { db.close(); }
 });
 
@@ -462,6 +469,8 @@ test("an empty SPDX snapshot clears GitHub inventory and edges while preserving 
       relationships: [{ spdxElementId: "a-new", relatedSpdxElement: "b-new", relationshipType: "DEPENDS_ON" }] };
     assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? [{ sbom: renamed }] : []), []);
     assert.equal(build(readExtension(db, base, now).events).code.dependencies.length, 2);
+    observedAt += hour;
+    assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? [{ sbom: graph }] : []), []);
     assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) =>
       url.endsWith("/sbom") ? [{ sbom: { packages: [], relationships: [] } }] : []), []);
     const current = build(readExtension(db, base + hour, now).events);
@@ -471,10 +480,30 @@ test("an empty SPDX snapshot clears GitHub inventory and edges while preserving 
       new URLSearchParams("from=2026-09-28&to=2026-09-28"));
     assert.equal(historical.code.dependencies.length, 2);
     assert.ok(historical.code.edges.some((edge) => edge.text.target === "library"));
+    assert.equal(build(readExtension(db, base, base + 1).events).code.dependencies.length, 2);
   } finally { db.close(); }
 });
 
-test("module churn refreshes an entire UTC bucket when the sync starts mid-day", async () => {
+test("an empty Dependabot refresh supersedes open advisories recorded at the same time", async (context) => {
+  const db = openDatabase(":memory:");
+  context.mock.method(Date, "now", () => base);
+  const graph = [{ sbom: { packages: [] } }];
+  const alert = { number: 1, dependency: { package: { name: "private-package" } }, security_advisory: { ghsa_id: "ghsa-test" } };
+  try {
+    await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? graph : [alert]);
+    assert.equal(build(readExtension(db, base, now).events).values.vulnerabilities?.value, 1);
+    await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? graph : []);
+    const result = readExtension(db, base, now);
+    assert.equal(build(result.events).values.vulnerabilities?.value, 0);
+    const config = { ...defaultConfig(), intelligence: { publish: ["codebase"] as const } };
+    const publicRows = publishExtension(result, config, (key) => ({ key, redacted: false }), new Set([repo])).events;
+    assert.equal(build(publicRows, new URLSearchParams("days=7"), true).values.vulnerabilities?.value, 0);
+    assert.doesNotMatch(JSON.stringify(publicRows), /private-package|ghsa-test/);
+  } finally { db.close(); }
+});
+
+test("module churn refreshes an entire UTC bucket when the sync starts mid-day", async (context) => {
+  context.mock.method(Date, "now", () => now);
   const checkout = await mkdtemp(join(tmpdir(), "overview-module-churn-"));
   const db = openDatabase(":memory:");
   try {
@@ -499,6 +528,11 @@ test("module churn refreshes an entire UTC bucket when the sync starts mid-day",
       assert.equal(buckets[0]?.at, base);
       assert.deepEqual(buckets[0]?.numbers, { changes: 2, additions: 2, deletions: 0 });
     }
+    storeEvidence(db, [event({ kind: "file", source: "codebase", id: "inventory", text: { module: "src/main.ts" }, numbers: { lines: 2 } })]);
+    await collectCodebase(db, { path: checkout }, repository, { ...defaultConfig(), excludePaths: ["src/main.ts"] }, base + 12 * hour);
+    const remaining = readExtension(db, base, now).events.filter((entry) => entry.kind === "file");
+    assert.ok(remaining.every((entry) => entry.numbers.changes === undefined));
+    assert.ok(remaining.some((entry) => entry.id === "inventory"));
   } finally { db.close(); await rm(checkout, { recursive: true, force: true }); }
 });
 
@@ -576,7 +610,25 @@ test("uses a validated executable with the invocation name of a PATH shim", { sk
     assert.deepEqual(resolveExecutable("gh", env, checkout), { path: await realpath(process.execPath), invocation: invocationPath });
     const invocation = await runOrThrow("gh", ["-p", "process.argv0"], { cwd: checkout, env });
     assert.equal(invocation.trim(), invocationPath);
+    const wrapper = join(installed, "wrapper");
+    const scriptShim = join(installed, "github-cli");
+    await writeFile(wrapper, '#!/bin/sh\nprintf "%s\\n" "$0"\n', { mode: 0o700 });
+    await symlink(wrapper, scriptShim);
+    assert.equal((await runOrThrow("github-cli", [], { cwd: checkout, env })).trim(), join(await realpath(installed), "github-cli"));
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("merges endpoints of overlapping complete coverage and separates disjoint intervals", () => {
+  const db = openDatabase(":memory:");
+  try {
+    const add = (from: number, through: number) => storeEvidence(db, [], [{ source: "github", kind: "ci", repository: repo,
+      from, through, status: "complete" }]);
+    add(10, 30);
+    add(5, 25);
+    assert.deepEqual(readExtension(db, 0, now).coverage.map(({ from, through }) => [from, through]), [[5, 30]]);
+    add(1, 4);
+    assert.deepEqual(readExtension(db, 0, now).coverage.map(({ from, through }) => [from, through]), [[1, 4]]);
+  } finally { db.close(); }
 });
 
 test("rejects oversized LCOV input before loading its records", async () => {

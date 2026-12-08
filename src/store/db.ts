@@ -79,8 +79,8 @@ export function migrate(db: Db): void {
 }
 
 /** Run `body` inside a transaction, rolling back on throw. */
-export function transaction<T>(db: Db, body: () => T): T {
-  db.exec("BEGIN");
+export function transaction<T>(db: Db, body: () => T, mode: "deferred" | "immediate" = "deferred"): T {
+  db.exec(mode === "immediate" ? "BEGIN IMMEDIATE" : "BEGIN");
   try {
     const result = body();
     db.exec("COMMIT");

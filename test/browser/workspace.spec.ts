@@ -175,6 +175,18 @@ for (const [index, [view, heading]] of Object.entries(views).entries()) {
   });
 }
 
+test("module drill-down keeps the repository when paths appear in multiple repositories", async ({ page }) => {
+  await page.goto(`${server.url}#view=codebase`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const panel = page.locator("section").filter({ has: page.getByRole("heading", { name: "Frequently changed modules" }) });
+  await panel.locator("summary").click();
+  const target = panel.getByRole("row").filter({ hasText: "northstar/relay" }).filter({ hasText: "src/api" });
+  const requested = page.waitForRequest((request) => new URL(request.url()).searchParams.get("module") === "src/api");
+  await target.getByRole("button", { name: "src/api", exact: true }).click();
+  expect(new URL((await requested).url()).searchParams.get("repository")).toBe("github:northstar/relay");
+  await expect(page.getByRole("dialog").getByRole("table")).toBeVisible();
+});
+
 test("drills into evidence, saves a filter, queries metrics, and exports a report", async ({ page }) => {
   await page.goto(server.url);
   await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");

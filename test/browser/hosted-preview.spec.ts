@@ -345,6 +345,28 @@ test("annual navigation uses the public snapshot date when the browser is in a l
   await expect(page.getByLabel("Through", { exact: true })).toHaveValue("2026-12-08");
 });
 
+test("a pending filter change cannot open evidence from the stale workspace", async ({ page }) => {
+  await page.goto(`${origin}/preview#view=overview&days=30`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const requests: string[] = [];
+  page.on("request", (request) => requests.push(request.url()));
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/api/preview?**", async (route) => {
+    if (new URL(route.request().url()).searchParams.get("days") === "7") await pending;
+    await route.continue();
+  });
+  try {
+    await page.getByRole("button", { name: "7 days", exact: true }).click();
+    await expect(page.locator("#content")).toHaveAttribute("inert", "");
+    await page.locator("#content .metric").first().dispatchEvent("click");
+    await expect(page.getByRole("dialog")).toBeHidden();
+    expect(requests.some((url) => new URL(url).searchParams.has("metric"))).toBe(false);
+  } finally { release(); }
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#content")).not.toHaveAttribute("inert", "");
+});
+
 test("secondary views keep related charts and evidence within their sections", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 1000 });
   await page.emulateMedia({ reducedMotion: "reduce" });
