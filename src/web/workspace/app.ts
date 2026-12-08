@@ -1,5 +1,5 @@
 import { localDayKey } from "../../domain/time.ts";
-import { activityIds, type Analytics, type Observation, type View } from "../../intelligence/analytics.ts";
+import { activityIds, palettes, type Analytics, type Observation, type View } from "../../intelligence/analytics.ts";
 import type { Coverage } from "../../intelligence/evidence.ts";
 import { displayMetric, evidenceCsv, renderReport, reportTypes, type ReportType } from "../../intelligence/reports.ts";
 import { activityNames, chart, clearCharts, cumulativeFlow, deliveryTrend, distribution, flowMap, hourChart, projectStream, repositoryMap, scatter, waterfall } from "./charts.ts";
@@ -55,6 +55,8 @@ const defaultDays = publicPreview ? "90" : "30";
 const savedViewsKey = publicPreview ? "overview-preview-saved-views" : "overview-saved-views";
 const activityColors = ["var(--mint)", "var(--cyan)", "var(--peach)", "var(--rose)"];
 const periodFormat = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const monthFormat = new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" });
+const monthYearFormat = new Intl.DateTimeFormat("en", { month: "short", year: "numeric", timeZone: "UTC" });
 const periodDate = (day: string) => new Date(`${day}T00:00:00Z`);
 
 function periodLabel(from: string, through: string): string {
@@ -110,7 +112,7 @@ function empty(title: string, detail: string): HTMLElement {
   return node("div", "no-data", node("strong", "", title), node("span", "", detail));
 }
 function table(headers: string[], rows: Child[][], caption?: string, options: {
-  numeric?: readonly number[]; stackOnMobile?: boolean;
+  numeric?: readonly number[]; stackOnMobile?: boolean; scrollLabel?: string;
 } = {}): HTMLElement {
   const { numeric = [], stackOnMobile = false } = options;
   const header = node("tr", "", ...headers.map((name, index) => {
@@ -125,7 +127,7 @@ function table(headers: string[], rows: Child[][], caption?: string, options: {
       return heading;
     }
     const isNumber = numeric.includes(index);
-    const label = stackOnMobile && isNumber ? node("span", "mobile-column-label", headers[index]) : null;
+    const label = stackOnMobile ? node("span", "mobile-column-label", headers[index]) : null;
     label?.setAttribute("aria-hidden", "true");
     return node("td", isNumber ? "number" : "", label, cell);
   })));
@@ -139,11 +141,19 @@ function table(headers: string[], rows: Child[][], caption?: string, options: {
     for (const cell of element.querySelectorAll("th, td")) cell.setAttribute("role",
       cell.matches("[scope=row]") ? "rowheader" : cell.matches("th") ? "columnheader" : "cell");
   }
-  return node("div", "table-wrap", element);
+  const wrapper = node("div", "table-wrap", element);
+  if (options.scrollLabel) {
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute("role", "region");
+    wrapper.setAttribute("aria-label", options.scrollLabel);
+  }
+  return wrapper;
 }
-function picker(label: string, entries: readonly { key: string; label: string }[], selected: string | null, change: (key: string) => void): HTMLLabelElement {
+function picker(label: string, entries: readonly { key: string; label: string }[], selected: string | null, change: (key: string) => void,
+  id?: string): HTMLLabelElement {
   const select = node("select");
   select.setAttribute("aria-label", label);
+  if (id) select.id = id;
   for (const entry of entries) {
     const option = node("option", "", entry.label);
     option.value = entry.key;
@@ -152,7 +162,7 @@ function picker(label: string, entries: readonly { key: string; label: string }[
   select.value = selected ?? "";
   if (select.selectedIndex < 0) select.selectedIndex = 0;
   select.addEventListener("change", () => change(select.value));
-  return node("label", "", label, select);
+  return node("label", "filter-field filter-select", label, select);
 }
 function setDialog(title: string, ...children: Child[]): void {
   byId("dialog-title").textContent = title;
@@ -171,28 +181,30 @@ function repoLabel(data: Analytics, key: string | null): string {
   return key === null ? "—" : data.repositories.find((repo) => repo.key === key)?.label ?? key;
 }
 function evidenceTable(data: Analytics, rows: readonly Observation[]): HTMLElement {
-  return table(["Date", "Evidence", "Repository", "Source", "Value", "Linked records"],
+  const records = table(["Date", "Evidence", "Repository", "Source", "Value", "Linked records"],
     rows.map((entry) => [node("time", "", longDate(entry.at, data.window.timeZone)),
       safeLink(entry.label, entry.url), repoLabel(data, entry.repository), entry.source, displayMetric(entry.value, data.evidence.metric?.unit ?? "count"),
-      entry.links?.join(", ") ?? "—"]));
+      entry.links?.join(", ") ?? "—"]), undefined, { numeric: [4], scrollLabel: "Evidence records" });
+  records.classList.add("evidence-table");
+  return records;
 }
 function pageControls(page: number, count: number, size: number, select: (page: number) => void): HTMLElement {
   const previous = button("Previous", () => select(page - 1));
   const next = button("Next", () => select(page + 1));
   previous.disabled = page === 0;
   next.disabled = (page + 1) * size >= count;
-  return node("div", "pagination", node("label", "", count === 0 ? "0 records" :
+  return node("div", "pagination", node("span", "result-count", count <= size ?
+    `${formatInt.format(count)} ${count === 1 ? "record" : "records"}` :
     `${formatInt.format(page * size + 1)}–${formatInt.format(Math.min(count, (page + 1) * size))} of ${formatInt.format(count)}`),
-  node("div", "row-actions", previous, next));
+  count > size ? node("div", "pagination-actions", previous, next) : null);
 }
 function evidenceBody(data: Analytics, select: (page: number) => void): Child[] {
   const evidence = data.evidence;
   return [
     evidence.metric ? node("p", "muted", evidence.metric.definition) : null,
     evidence.rows.length ? evidenceTable(data, evidence.rows) : empty("No records in this selection", "Expand the range or check source coverage."),
-    pageControls(evidence.page, evidence.total, 40, select),
-    evidence.rows.length ? node("div", "row-actions", button("Export this page as CSV",
-      () => download("overview-evidence.csv", evidenceCsv(evidence.rows), "text/csv;charset=utf-8"))) : null,
+    evidence.rows.length ? node("div", "evidence-footer", pageControls(evidence.page, evidence.total, 40, select),
+      button("Export this page as CSV", () => download("overview-evidence.csv", evidenceCsv(evidence.rows), "text/csv;charset=utf-8"))) : null,
   ];
 }
 async function inspect(options: Record<string, string>, page = 0): Promise<void> {
@@ -243,16 +255,18 @@ function cards(data: Analytics, ids: readonly string[]): HTMLElement {
   }
   return strip;
 }
-function catalogTable(data: Analytics, ids: readonly string[], stackOnMobile = false): HTMLElement {
-  return table(["Metric", "Current", "Prior", "Samples", "Coverage"], ids.flatMap((id) => {
+function catalogTable(data: Analytics, ids: readonly string[]): HTMLElement {
+  const metrics = table(["Metric", "Current", "Prior", "Samples", "Coverage"], ids.flatMap((id) => {
     const metric = data.catalog.find((entry) => entry.id === id);
     const value = data.values[id];
     if (!metric || !value) return [];
-    return [[button(metric.title, () => { void inspect({ metric: id }); }, stackOnMobile ? "report-metric-link" : "plain"),
-      stackOnMobile && value.value === null ? node("span", "missing-value", "—") : displayMetric(value.value, metric.unit),
+    return [[button(metric.title, () => { void inspect({ metric: id }); }, "metric-link"),
+      value.value === null ? node("span", "missing-value", "—") : displayMetric(value.value, metric.unit),
       displayMetric(value.previous, metric.unit),
       formatInt.format(value.count), coveragePill(value.quality)]];
-  }), undefined, { numeric: [1, 2, 3], stackOnMobile });
+  }), undefined, { numeric: [1, 2, 3], stackOnMobile: true });
+  metrics.classList.add("metric-table");
+  return metrics;
 }
 function dailyLegend(): HTMLElement {
   return node("div", "legend", ...activityNames.map((name, index) => {
@@ -272,7 +286,6 @@ function calendar(data: Analytics): HTMLElement {
   const start = periodDate(data.daily[0]?.day ?? data.window.startDayKey);
   const leadingDays = (start.getUTCDay() + 6) % 7;
   const weeks = Math.ceil((data.daily.length + leadingDays) / 7);
-  grid.style.setProperty("--weeks", String(weeks));
   const months = new Set<number>();
   const max = Math.max(1, ...data.daily.map((day) => sum(day.counts)));
   for (const [index, day] of data.daily.entries()) {
@@ -280,7 +293,7 @@ function calendar(data: Analytics): HTMLElement {
     const row = (leadingDays + index) % 7 + 2;
     if ((index === 0 || day.day.endsWith("-01")) && !months.has(column)) {
       months.add(column);
-      const month = node("span", "calendar-month", new Intl.DateTimeFormat("en", { month: "short", timeZone: "UTC" }).format(periodDate(day.day)));
+      const month = node("span", "calendar-month", monthFormat.format(periodDate(day.day)));
       month.style.gridColumn = String(column);
       month.setAttribute("aria-hidden", "true");
       grid.append(month);
@@ -303,9 +316,15 @@ function calendar(data: Analytics): HTMLElement {
     tile.setAttribute("aria-hidden", "true");
     return tile;
   }), node("span", "", "More"));
-  return node("div", "calendar-figure",
+  const unknown = node("i", "day");
+  unknown.dataset.level = "?";
+  unknown.setAttribute("aria-hidden", "true");
+  const figure = node("div", "calendar-figure",
     node("div", "calendar-plot", weekdays, node("div", "calendar-scroll", grid)),
-    node("div", "calendar-meta", node("span", "", periodLabel(data.window.startDayKey, data.window.endDayKey)), key));
+    node("div", "calendar-meta", node("span", "", periodLabel(data.window.startDayKey, data.window.endDayKey)),
+      node("div", "calendar-legend", key, node("span", "calendar-key", unknown, "No coverage"))));
+  figure.style.setProperty("--weeks", String(Math.max(weeks, 1)));
+  return figure;
 }
 function stream(data: Analytics): HTMLElement {
   if (!data.recent.length) return empty("No recorded activity", "Add a repository and sync it, or select a wider window.");
@@ -366,7 +385,8 @@ function repositoryTable(data: Analytics): HTMLElement {
     [...data.repositories].sort((a, b) => sum(b.counts) - sum(a.counts)).map((repo) => [
       button(repo.label, () => navigate({ repository: repo.key, page: null }), "plain"),
       ...repo.counts.map((value) => value === 0 ? "—" : text(value)),
-    ])) : empty("No repositories discovered", "Run overview repo add <path> and overview sync.");
+    ]), undefined, { numeric: [1, 2, 3, 4], scrollLabel: "Repository comparison" }) :
+    empty("No repositories discovered", "Run overview repo add <path> and overview sync.");
 }
 
 function delivery(data: Analytics): Child[] {
@@ -380,43 +400,61 @@ function delivery(data: Analytics): Child[] {
   const flow = node("div", "chart tall");
   if (data.pullSamples) cumulativeFlow(flow, data, () => { void inspect({ metric: "wip" }); });
   const milestones = [...data.milestones, ...data.releases].sort((a, b) => b.at - a.at);
+  const measure = picker("Measure", choices.map((key) => ({ key, label: data.catalog.find((item) => item.id === key)?.title ?? key })),
+    distributionId, (key) => { distributionId = key; render(data); }, "cycle-measure");
+  const flowKey = node("div", "legend", ...["Closed", "In progress"].map((label, index) => {
+    const swatch = node("i");
+    swatch.style.setProperty("--series", activityColors[index]!);
+    return node("span", "", swatch, label);
+  }));
+  const cycle = panel("Cycle time distribution", "Elapsed time for observed events",
+    selected?.histogram.length ? graph : empty("No duration samples", "Duration requires both endpoints from the source."),
+    selected?.histogram.length ? node("div", "row-actions", ...(["p50", "p75", "p90"] as const).map((key) =>
+      node("span", "tag", `${key.toUpperCase()} ${displayMetric(selected[key], "hours")}`))) : null);
+  cycle.firstElementChild!.append(measure);
+  const cumulative = panel("Cumulative pull request flow", "Observed PR cohort by close state",
+    data.pullSamples ? flow : empty("No PR lifecycle evidence", "Sync GitHub delivery data to reconstruct this flow."),
+    data.pullSamples ? button("Flow data", () => setDialog("Cumulative pull request flow",
+      node("p", "muted", "Reopen history can be incomplete."), table(["Day", "Opened", "Closed", "In progress"], data.cumulative.map((entry) =>
+        [entry.day, text(entry.opened), text(entry.closed), text(entry.wip)]), undefined, { numeric: [1, 2, 3] })), "plain") : null);
+  if (data.pullSamples) cumulative.firstElementChild!.append(flowKey);
   return [
     cards(data, ["merges", "mergeTime", "firstReview", "wip"]),
-    node("div", "split",
-      panel("Cycle time distribution", "Elapsed hours · select a measure", picker("Measure",
-        choices.map((key) => ({ key, label: data.catalog.find((item) => item.id === key)?.title ?? key })),
-        distributionId, (key) => { distributionId = key; render(data); }),
-      selected?.histogram.length ? graph : empty("No duration samples", "Duration requires both endpoints from the source."),
-      node("div", "row-actions", ...(["p50", "p75", "p90"] as const).map((key) =>
-        node("span", "tag", `${key.toUpperCase()} ${displayMetric(selected?.[key] ?? null, "hours")}`)))),
-      panel("Pull requests & issues", "Lifecycle and backlog evidence", catalogTable(data, lifecycle))),
-    panel("Cumulative pull request flow", "Observed PR cohort by close state. Reopen history can be incomplete.",
-      data.pullSamples ? flow : empty("No PR lifecycle evidence", "Sync GitHub delivery data to reconstruct this flow."),
-      data.pullSamples ? button("Flow data", () => setDialog("Cumulative pull request flow",
-        table(["Day", "Opened", "Closed", "In progress"], data.cumulative.map((entry) =>
-          [entry.day, text(entry.opened), text(entry.closed), text(entry.wip)]))), "plain") : null),
-    panel("DORA metrics", "Production deployments and linked incident evidence", catalogTable(data, dora)),
-    node("div", "split even", panel("Continuous integration", "Completed workflow attempts and change delivery", catalogTable(data, ci)),
-      panel("Release & milestone timeline", "Events recorded by integrations", milestones.length ? table(["Date", "Evidence", "Type"], milestones.map((entry) =>
-        [dateText(entry.at, data.window.timeZone), safeLink(entry.label, entry.url), entry.kind])) :
-        empty("No releases or milestones in view", "Enable GitHub delivery collection and sync the repository."))),
+    node("div", selected?.histogram.length && data.pullSamples ? "split even chart-pair" : "split even", cycle, cumulative),
+    panel("Pull requests & issues", "Lifecycle and backlog evidence", catalogTable(data, lifecycle)),
+    node("div", "split even",
+      panel("DORA metrics", "Production deployments and linked incident evidence", catalogTable(data, dora)),
+      panel("Continuous integration", "Completed workflow attempts and change delivery", catalogTable(data, ci))),
+    panel("Release & milestone timeline", "Events recorded by integrations", milestones.length ? table(["Date", "Evidence", "Type"], milestones.map((entry) =>
+      [dateText(entry.at, data.window.timeZone), safeLink(entry.label, entry.url), entry.kind])) :
+      empty("No releases or milestones in view", "Enable GitHub delivery collection and sync the repository.")),
   ];
 }
 
 function portfolio(data: Analytics): Child[] {
   const graph = node("div", "chart tall");
-  const available = data.projects.some((project) => sum(project.counts));
-  if (available) repositoryMap(graph, data, (repository) => navigate({ repository, page: null }));
+  const repositories = data.repositories.filter((item) => sum(item.counts) > 0);
+  const onlyRepository = repositories.length === 1 ? repositories[0] : undefined;
+  if (repositories.length > 1) repositoryMap(graph, data, (repository) => navigate({ repository, page: null }));
   const river = node("div", "chart");
   const links = node("div", "chart");
   if (data.projectSeries.length) projectStream(river, data, (project) => navigate({ project, repository: null, page: null }));
   if (data.flows.length) flowMap(links, data);
+  const work = table(["Project", "Type", "Activity", "Last activity", "Open PRs"], data.projects.map((project) => [
+    button(project.name, () => navigate({ project: project.id, repository: null, page: null }), "metric-link"),
+    project.category === "open-source" ? "Open source" : project.category.charAt(0).toUpperCase() + project.category.slice(1),
+    sum(project.counts) ? text(sum(project.counts)) : "—", project.lastActivity ? dateText(project.lastActivity, data.window.timeZone) : "—",
+    project.wip ? text(project.wip) : "—",
+  ]), undefined, { numeric: [2, 4], stackOnMobile: true });
+  work.classList.add("project-table");
   return [
-    node("div", "split", panel("Repository treemap", "Tile area represents observed engineering events",
-      available ? graph : empty("No project activity recorded", "Projects appear when configured repositories contribute evidence.")),
-    panel("Work by project", "Filter the workspace to a project", data.projects.length ? table(["Project", "Type", "Activity", "Last activity", "Open PRs"],
-      data.projects.map((project) => [button(project.name, () => navigate({ project: project.id, repository: null, page: null }), "plain"),
-        project.category, sum(project.counts) ? text(sum(project.counts)) : "—", project.lastActivity ? dateText(project.lastActivity, data.window.timeZone) : "—", project.wip ? text(project.wip) : "—"])) :
+    node("div", "split", panel(onlyRepository ? "Repository activity" : "Repository treemap", onlyRepository ? "Observed events in this selection" : "Tile area represents observed engineering events",
+      onlyRepository ? node("div", "repository-summary",
+        button(onlyRepository.label, () => navigate({ repository: onlyRepository.key, page: null }), "metric-link"),
+        node("dl", "repository-breakdown", ...activityNames.map((name, index) => node("div", "",
+          node("dt", "", name), node("dd", "", onlyRepository.counts[index] ? formatInt.format(onlyRepository.counts[index]) : "—"))))) :
+        repositories.length ? graph : empty("No project activity recorded", "Projects appear when configured repositories contribute evidence.")),
+    panel("Work by project", "Filter the workspace to a project", data.projects.length ? work :
       empty("No projects configured", "Add repositories or define multi-repository projects in your config."))),
     panel("Project activity stream", "Daily volume for up to ten active projects in this selection",
       data.projectSeries.length ? river : empty("No project activity in this range", "Select a project with observed development history."),
@@ -427,7 +465,7 @@ function portfolio(data: Analytics): Child[] {
       data.projects.length ? table(["Project", "Days since activity", "Open PRs"], [...data.projects].sort((a, b) =>
         (b.idleDays ?? -1) - (a.idleDays ?? -1)).map((project) =>
         [button(project.name, () => navigate({ project: project.id, repository: null }), "plain"),
-          text(project.idleDays), project.wip ? text(project.wip) : "—"])) :
+          text(project.idleDays), project.wip ? text(project.wip) : "—"]), undefined, { numeric: [1, 2], scrollLabel: "Project maintenance" }) :
         empty("No project maintenance evidence", "Add and sync projects to see their latest observed activity.")),
     panel("Repository comparison", "Repository evidence in the selected window", repositoryTable(data)),
     panel("Delivery connections", "Explicit issue links from commit subjects, PR titles, branches, and squash merges",
@@ -440,6 +478,11 @@ function portfolio(data: Analytics): Child[] {
 }
 
 function agents(data: Analytics): Child[] {
+  const totals = cards(data, ["sessions", "turns", "estimatedUsd", "outcomes"]);
+  if (publicPreview && data.sessionCount === 0 && !data.models.length) return [totals,
+    panel("Agent telemetry", "", empty("Agent telemetry is unavailable in this preview",
+      "This snapshot contains public GitHub evidence. Agent sessions are collected from your local coding tools."),
+      button("View source coverage", () => navigate({ view: "sources" }), "action"))];
   const efficiency = node("div", "chart tall");
   const points = data.models.flatMap((model) => model.pairedCost === null || model.pairedSeconds === null ? [] : [{
     name: `${model.model} · ${model.harness}`, value: [model.pairedCost, model.pairedSeconds, model.pairedSamples] as [number, number, number],
@@ -460,14 +503,12 @@ function agents(data: Analytics): Child[] {
     "outcome" in event.text ? text(event.text.outcome) : "—",
   ])) : null;
   return [
-    cards(data, ["sessions", "turns", "estimatedUsd", "outcomes"]),
+    totals,
     session ? panel("Session trace", `${session.text.harness ?? session.source} · ${longDate(session.at, data.window.timeZone)} · ${repoLabel(data, session.repository)}`,
       button("Clear session", () => navigate({ session: null, page: null })), data.trace.length ? execution : null, trace,
       pageControls(data.evidence.page, data.traceCount, 200, (page) => navigate({ page: String(page) }))) : null,
-    node("div", "split", panel("Model efficiency", "Observed API-equivalent cost and latency · comparable samples depend on task mix",
+    panel("Model efficiency", "Observed API-equivalent cost and latency · comparable samples depend on task mix",
       points.length ? efficiency : empty("Cost and latency pairs unavailable", "Collect model timings and pricing evidence to compare these dimensions.")),
-      panel("Usage & autonomy", "Observed token accounting, tool outcomes, and interventions",
-        catalogTable(data, ["input", "output", "cached", "reasoning", "modelLatency", "sessionDuration", "peakConcurrency", "toolFailure", "interventions", "compactions", "actualUsd", "costOutcome"]))),
     panel("Sessions", "Select a session to inspect the recorded execution trace",
       data.sessions.length ? table(["Started", "Harness", "Model", "Repository", "Machine", "Duration"],
         data.sessions.map((entry) => [
@@ -475,7 +516,7 @@ function agents(data: Analytics): Child[] {
           entry.text.harness ?? entry.source, text(entry.text.model), repoLabel(data, entry.repository), text(entry.text.machine),
           entry.numbers.finishedAt !== undefined ? displayMetric((entry.numbers.finishedAt - entry.at) / 3_600_000, "hours") : "—",
         ])) : empty("No session evidence in this window", "Enable a local agent collector in overview.config.json and run overview sync."),
-      pageControls(data.evidence.page, data.sessionCount, 40, (page) => navigate({ session: null, page: String(page) }))),
+      data.sessionCount ? pageControls(data.evidence.page, data.sessionCount, 40, (page) => navigate({ session: null, page: String(page) })) : null),
     panel("Model and harness comparison", "Samples overlap across models in multi-model sessions. Cost and latency reflect observed evidence.",
       data.models.length ? table(["Model", "Harness", "Responses", "API cost samples", "Latency samples", "Tool failures", "Interventions", "Linked merges"],
         data.models.map((model) => [
@@ -485,6 +526,8 @@ function agents(data: Analytics): Child[] {
           model.tools ? `${model.failedTools}/${model.tools}` : "—", model.interventions ? text(model.interventions) : "—",
           model.outcomes ? text(model.outcomes) : "—",
         ])) : empty("No comparable responses", "Model comparisons appear after local usage records are collected.")),
+    panel("Usage & autonomy", "Observed token accounting, tool outcomes, and interventions",
+      catalogTable(data, ["input", "output", "cached", "reasoning", "modelLatency", "sessionDuration", "peakConcurrency", "toolFailure", "interventions", "compactions", "actualUsd", "costOutcome"])),
     data.machines.length ? panel("Machine activity", "Sessions grouped by pseudonymous machine ID",
       table(["Machine", "Observed sessions"], data.machines.map((entry) => [entry.machine.slice(0, 12), text(entry.sessions)]))) : null,
     data.quota.length ? panel("Observed subscription usage", "Provider snapshots", table(["Provider", "Window", "Used", "Reset"],
@@ -493,6 +536,12 @@ function agents(data: Analytics): Child[] {
   ];
 }
 
+function moduleTable(data: Analytics, modules: Analytics["code"]["hotspots"]): HTMLElement {
+  return table(["Module", "Repository", "Changes", "Churn", "Code lines", "scc complexity", "Max cyclomatic", "Functions ≥15"], modules.map((entry) => [
+    button(entry.module, () => { void inspect({ kind: "file", module: entry.module }); }, "metric-link"), repoLabel(data, entry.repository),
+    text(entry.changes), text(entry.churn), text(entry.lines), text(entry.complexity), text(entry.cyclomatic), text(entry.complexFunctions),
+  ]), undefined, { numeric: [2, 3, 4, 5, 6, 7], scrollLabel: "Frequently changed modules" });
+}
 function codebase(data: Analytics): Child[] {
   const hotspot = node("div", "chart tall");
   const languages = node("div", "chart tall");
@@ -505,9 +554,11 @@ function codebase(data: Analytics): Child[] {
   if (points.length) scatter(hotspot, "Changes versus module complexity", ["Observed changes", exact ? "Max cyclomatic" : "scc complexity"], points,
     (name) => { void inspect({ kind: "file", module: name }); });
   if (data.code.languages.length) chart(languages, "Code lines by repository and language", {
+    color: palettes,
     series: [{ type: "treemap", roam: false, nodeClick: false, breadcrumb: { show: false }, left: 0, right: 0, top: 0, bottom: 0,
-      label: { color: "#15241e", fontWeight: 700 }, data: data.code.languages.map((entry) => ({
+      label: { color: "#15241e", fontWeight: 700 }, data: data.code.languages.map((entry, index) => ({
         name: `${entry.text.language ?? entry.label} · ${repoLabel(data, entry.repository)}`, value: entry.numbers.lines ?? 0,
+        itemStyle: { color: palettes[index % palettes.length]! },
       })) }],
   }, () => { void inspect({ metric: "size" }); });
   const edges = data.code.edges.filter((event) => event.text.from && event.text.target);
@@ -537,10 +588,11 @@ function codebase(data: Analytics): Child[] {
       history, button("Inventory data", () => setDialog("Codebase evolution", table(["Collected", "Repository", "Code lines"],
         data.code.history.slice(-200).map((item) => [longDate(item.at, data.window.timeZone), repoLabel(data, item.repository), text(item.lines)]))), "plain")) : null,
     panel("Frequently changed modules", "Module changes, line churn, and available inventory measurements",
-      data.code.hotspots.length ? table(["Module", "Repository", "Changes", "Churn", "Code lines", "scc complexity", "Max cyclomatic", "Functions ≥15"], data.code.hotspots.map((entry) => [
-        button(entry.module, () => { void inspect({ kind: "file", module: entry.module }); }, "plain"), repoLabel(data, entry.repository),
-        text(entry.changes), text(entry.churn), text(entry.lines), text(entry.complexity), text(entry.cyclomatic), text(entry.complexFunctions),
-      ])) : empty("No module evidence", "Enable codebase collection to analyze Git history.")),
+      data.code.hotspots.length ? moduleTable(data, data.code.hotspots.slice(0, 12)) :
+        empty("No module evidence", "Enable codebase collection to analyze Git history."),
+      data.code.hotspots.length > 12 ? node("details", "data-disclosure",
+        node("summary", "", `Show ${formatInt.format(data.code.hotspots.length - 12)} more modules`),
+        moduleTable(data, data.code.hotspots.slice(12))) : null),
     node("div", "split even", panel("Dependency topology", "Module edges provided by an imported analyzer",
       edges.length ? graph : empty("No dependency edges imported", "Import dependency edges from your architecture or build tooling."),
       edges.length ? table(["From", "To"], edges.map((entry) => [text(entry.text.from), text(entry.text.target)])) : null),
@@ -621,49 +673,56 @@ function reports(data: Analytics): Child[] {
     const days = { daily: "1", weekly: "7", monthly: "30", project: "30", agents: "30", performance: "90", annual: "365" }[reportType];
     if (!params.has("from") && params.get("days") !== days) navigate({ days });
     else render(data);
-  });
-  type.className = "filter-field filter-select";
-  type.querySelector("select")!.id = "report-type";
-  const metrics = catalogTable(data, reportTypes[reportType].metrics, true);
-  metrics.classList.add("report-metrics");
+  }, "report-type");
+  const metrics = catalogTable(data, reportTypes[reportType].metrics);
   const builder = panel("Report builder", "", node("div", "report-toolbar", type, exportActions), exportStatus, metrics,
-    node("details", "report-disclosure", node("summary", "", "Markdown preview"), node("pre", "report-preview", preview)));
+    node("details", "data-disclosure", node("summary", "", "Markdown preview"), node("pre", "report-preview", preview)));
   builder.classList.add("report-builder");
   return [builder, panel("Query your metrics", "Resolves common engineering questions against the selected window", form, answer)];
 }
 
 function wrapped(data: Analytics): Child[] {
-  const years = Array.from({ length: 8 }, (_, index) => new Date().getFullYear() - index);
+  const today = workspaceToday();
+  const recentYears = Array.from({ length: 8 }, (_, index) => Number(today.slice(0, 4)) - index);
   const year = Number(data.window.endDayKey.slice(0, 4));
+  const firstYear = Number(data.window.startDayKey.slice(0, 4));
+  const years = [...new Set([...recentYears, year])].sort((a, b) => b - a);
+  const monthLabel = (month: string) => (firstYear === year ? monthFormat : monthYearFormat).format(periodDate(`${month}-01`));
+  const review = picker("Calendar year", years.map((entry) => ({ key: String(entry), label: String(entry) })), String(year), (selected) => {
+    navigate({ from: selected + "-01-01", to: selected === today.slice(0, 4) ? today : selected + "-12-31", days: null });
+  }, "calendar-year");
   const months = Map.groupBy(data.daily, (day) => day.day.slice(0, 7));
   const monthsChart = node("div", "chart tall");
   const monthly = [...months].map(([month, days]) => ({
-    month, counts: activityNames.map((_, index) => days.reduce((total, day) => total + (day.counts[index] ?? 0), 0)),
-    observed: days.some((day) => day.known), start: days[0]?.day ?? month + "-01", end: days.at(-1)?.day ?? month + "-01",
+    month, counts: activityNames.map((_, index) => {
+      const total = days.reduce((count, day) => count + (day.counts[index] ?? 0), 0);
+      return total > 0 || days.every((day) => day.known && day.sourceKnown[index]) ? total : null;
+    }),
+    start: days[0]?.day ?? month + "-01", end: days.at(-1)?.day ?? month + "-01",
   }));
-  if (monthly.some((month) => month.observed)) chart(monthsChart, "Observed activity by month", {
-    xAxis: { type: "category", data: monthly.map((entry) => entry.month) }, yAxis: { type: "value", minInterval: 1 },
-    series: activityNames.map((name, index) => ({ type: "bar", stack: "year", name,
-      data: monthly.map((entry) => entry.observed ? entry.counts[index] ?? 0 : null) })),
+  const hasActivityCoverage = monthly.some((month) => month.counts.some((count) => count !== null));
+  const openMonth = (month: (typeof monthly)[number]) => navigate({ view: "overview", from: month.start, to: month.end, days: null });
+  if (hasActivityCoverage) chart(monthsChart, "Observed activity by month", {
+    xAxis: { type: "category", data: monthly.map((entry) => entry.month), axisLabel: { formatter: monthLabel } },
+    yAxis: { type: "value", minInterval: 1 },
+    series: activityNames.map((name, index) => ({ type: "bar", stack: "year", name, barMaxWidth: 36,
+      data: monthly.map((entry) => entry.counts[index] ?? null) })),
   }, (point) => {
     const month = monthly.find((item) => item.month === point.name);
-    if (month) navigate({ view: "overview", from: month.start, to: month.end, days: null });
+    if (month) openMonth(month);
   });
   return [
-    node("section", "panel wrapped-hero", node("div", "", node("p", "kicker", "Engineering retrospective"),
-      node("p", "big-stat", String(year)), node("h2", "", "A year in engineering evidence")),
-    node("div", "", picker("Calendar year", years.map((entry) => ({ key: String(entry), label: String(entry) })), String(year), (selected) => {
-      const end = workspaceToday();
-      navigate({ from: selected + "-01-01", to: selected === end.slice(0, 4) ? end : selected + "-12-31", days: null });
-    }), node("div", "row-actions", button("Export annual report", () =>
-      download(`overview-${year}.md`, renderReport(data, "annual", params, location.origin, workspacePath), "text/markdown;charset=utf-8"), "action primary")))),
-    cards(data, activityIds),
-    panel("A year in activity", "Select a month to explore its records", dailyLegend(),
-      monthly.some((month) => month.observed) ? monthsChart : empty("This year has no recorded activity", "Select a year covered by your collectors."),
-      table(["Month", ...activityNames], monthly.map((month) => [
-        button(month.month, () => navigate({ view: "overview", from: month.start, to: month.end, days: null }), "plain"),
-        ...month.counts.map((count) => month.observed ? text(count) : "—"),
-      ]))),
+    node("section", "panel annual-summary", node("div", "annual-header",
+      node("div", "annual-heading", node("h2", "annual-year", firstYear === year ? String(year) : `${firstYear}–${year}`),
+        node("p", "muted", "Engineering activity")),
+      node("div", "annual-actions", review, button("Export annual report", () =>
+        download(`overview-${year}.md`, renderReport(data, "annual", params, location.origin, workspacePath), "text/markdown;charset=utf-8"), "action primary"))),
+      cards(data, activityIds)),
+    panel("Activity by month", "Select a month to explore its records", hasActivityCoverage ? dailyLegend() : null,
+      hasActivityCoverage ? monthsChart : empty("No activity coverage for this period", "Select a year covered by your collectors."),
+      hasActivityCoverage ? node("details", "data-disclosure", node("summary", "", "Monthly data"),
+        table(["Month", ...activityNames], monthly.map((month) => [button(monthLabel(month.month), () => openMonth(month), "metric-link"),
+          ...month.counts.map(text)]), undefined, { numeric: [1, 2, 3, 4], scrollLabel: "Monthly activity values" })) : null),
     panel("Yearly activity calendar", "Open any day to inspect evidence", calendar(data)),
     panel("Recent completed work", "Pull requests and issues in the selected year",
       stream({ ...data, recent: data.recent.filter((entry) => entry.metric === "issues" || entry.metric === "merges") })),
@@ -750,7 +809,7 @@ function sources(data: Analytics): Child[] {
       picker("Event kind", [{ key: "", label: "Engineering activity" }, ...["all", "ci", "deployment", "incident", "release", "issue", "reopen", "test",
         "dependency", "vulnerability", "session", "turn", "tool", "intervention", "file", "size", "edge"].map((key) => ({
           key, label: evidenceNames[key as Coverage["kind"]] ?? key.replace(/^./, (letter) => letter.toUpperCase()),
-        }))], params.get("kind"), (key) => navigate({ kind: key || null, page: null })),
+        }))], params.get("kind"), (key) => navigate({ kind: key || null, page: null }), "evidence-kind"),
       ...evidenceBody(data, (page) => navigate({ page: String(page) }))),
   ];
 }
@@ -879,7 +938,8 @@ function renderFilters(data?: Analytics): void {
   }
 }
 function render(data: Analytics): void {
-  const reportTypeWasFocused = document.activeElement?.id === "report-type";
+  const focusedPanelSelect = document.activeElement instanceof HTMLSelectElement && byId("content").contains(document.activeElement)
+    ? document.activeElement.id : "";
   current = data;
   clearCharts();
   renderHeading(data);
@@ -901,7 +961,7 @@ function render(data: Analytics): void {
     button("Sources", () => navigate({ view: "sources" }), "plain")));
   }
   for (const child of renderView[active](data)) if (child) content.append(child);
-  if (reportTypeWasFocused) document.getElementById("report-type")?.focus({ preventScroll: true });
+  if (focusedPanelSelect) document.getElementById(focusedPanelSelect)?.focus({ preventScroll: true });
 }
 async function load(): Promise<void> {
   const previousView = active;

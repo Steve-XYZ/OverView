@@ -215,7 +215,7 @@ test("the report builder aligns its controls and keeps all metric fields readabl
         return { top, bottom, left, right, height };
       };
       const row = panel.querySelector("tbody tr")!;
-      const table = panel.querySelector(".report-metrics")!;
+      const table = panel.querySelector(".metric-table")!;
       return {
         select: bounds(panel.querySelector("select")!), table: bounds(table), row: bounds(row),
         metric: bounds(row.querySelector("button")!),
@@ -281,4 +281,99 @@ test("the report builder aligns its controls and keeps all metric fields readabl
   const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
   expect(audit.violations.map((entry) => ({ id: entry.id, nodes: entry.nodes.map((node) => node.target) }))).toEqual([]);
   await capture(page, "19-public-report-light.jpg");
+});
+
+test("the annual review aligns its controls and preserves monthly evidence and exports", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/preview#view=wrapped&from=2026-01-01&to=2026-12-08`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const annual = page.locator(".annual-summary");
+  const year = annual.getByRole("combobox", { name: "Calendar year" });
+  const exportButton = annual.getByRole("button", { name: "Export annual report" });
+  await expect(year).toHaveValue("2026");
+
+  for (const width of [1728, 1440, 1024, 768, 390, 320]) {
+    await page.setViewportSize({ width, height: 1080 });
+    const geometry = await annual.evaluate((panel) => {
+      const select = panel.querySelector("select")!.getBoundingClientRect();
+      const exportControl = panel.querySelector(".annual-actions .action")!.getBoundingClientRect();
+      return {
+        selectBottom: select.bottom, exportBottom: exportControl.bottom, selectHeight: select.height, exportHeight: exportControl.height,
+        overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        values: [...panel.querySelectorAll(".metric-value")].map((value) => Math.round(value.getBoundingClientRect().top)),
+      };
+    });
+    expect(geometry.overflow).toBe(0);
+    expect(geometry.exportBottom).toBe(geometry.selectBottom);
+    expect(geometry.exportHeight).toBe(geometry.selectHeight);
+    expect(geometry.values).toHaveLength(4);
+    expect(new Set(geometry.values).size).toBe(width > 790 ? 1 : 2);
+    if (width === 1440) await capture(page, "20-public-annual.jpg");
+    if (width === 390) await capture(page, "21-public-annual-mobile.jpg");
+  }
+
+  const download = page.waitForEvent("download");
+  await exportButton.click();
+  expect((await download).suggestedFilename()).toBe("overview-2026.md");
+  const monthly = page.locator("details").filter({ hasText: "Monthly data" });
+  await monthly.locator("summary").click();
+  const october = monthly.getByRole("row").filter({ has: page.getByRole("button", { name: "Oct", exact: true }) });
+  await expect(october.getByRole("cell").last()).toHaveText("—");
+  await october.getByRole("button").click();
+  await expect(page).toHaveURL(/view=overview.*from=2026-10-01.*to=2026-10-31/);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+
+  await page.getByRole("link", { name: "Year in review" }).click();
+  await expect(year).toHaveValue("2026");
+  await year.focus();
+  await year.selectOption("2025");
+  await expect(page).toHaveURL(/view=wrapped.*from=2025-01-01.*to=2025-12-31/);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  await expect(year).toBeFocused();
+});
+
+test("secondary views keep related charts and evidence within their sections", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 1000 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${origin}/preview#view=delivery&from=2026-01-01&to=2026-12-08`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const plots = page.locator(".chart-pair .chart");
+  await expect(plots).toHaveCount(2);
+  expect(await plots.evaluateAll((nodes) => new Set(nodes.map((plot) => plot.getBoundingClientRect().top)).size)).toBe(1);
+  const measure = page.getByLabel("Measure");
+  await measure.focus();
+  await measure.selectOption("ciDuration");
+  await expect(measure).toBeFocused();
+
+  await page.getByRole("link", { name: "Codebase" }).click();
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const hotspots = page.locator("section").filter({ has: page.getByRole("heading", { name: "Frequently changed modules" }) });
+  const tables = hotspots.getByRole("table");
+  await expect(tables).toHaveCount(1);
+  await expect(tables.first().locator("tbody tr")).toHaveCount(12);
+  await hotspots.locator("summary").click();
+  await expect(tables).toHaveCount(2);
+  expect(await tables.last().locator("tbody tr").count()).toBeGreaterThan(0);
+
+  await page.setViewportSize({ width: 390, height: 1000 });
+  await page.getByRole("link", { name: "Delivery" }).click();
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const comparison = page.locator("section").filter({ has: page.getByRole("heading", { name: "DORA metrics" }) }).getByRole("table");
+  await expect(comparison.getByRole("rowheader").first()).toBeVisible();
+  await expect(comparison.locator(".mobile-column-label").first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+  await page.getByRole("link", { name: "Portfolio", exact: true }).click();
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const projects = page.locator(".project-table");
+  await expect(projects.locator(".mobile-column-label").getByText("Open PRs", { exact: true })).toBeVisible();
+  expect(await projects.evaluate((panel) => panel.scrollWidth - panel.clientWidth)).toBe(0);
+
+  await page.getByRole("link", { name: "Sources", exact: true }).click();
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const evidence = page.getByRole("region", { name: "Evidence records" });
+  await expect(evidence).toHaveAttribute("tabindex", "0");
+  expect(await evidence.evaluate((panel) => panel.scrollHeight)).toBeGreaterThan((await evidence.boundingBox())!.height);
+  await expect(page.getByRole("button", { name: "Export this page as CSV" })).toBeVisible();
 });

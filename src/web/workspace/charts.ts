@@ -50,8 +50,10 @@ export function chart(target: HTMLElement, label: string, option: EChartsOption,
       tooltip: { trigger: "item", renderMode: "richText", confine: true,
         backgroundColor: themeValue("--panel-strong"), borderColor: themeValue("--line"), textStyle: { color: themeValue("--text"), fontSize: 11 } },
       ...option,
-      ...(option.xAxis ? { xAxis: { ...axis, ...option.xAxis } } : {}),
-      ...(option.yAxis ? { yAxis: { ...axis, ...option.yAxis } } : {}),
+      ...(option.xAxis && !Array.isArray(option.xAxis) ?
+        { xAxis: { ...axis, ...option.xAxis, axisLabel: { ...axis.axisLabel, ...option.xAxis.axisLabel } } } : {}),
+      ...(option.yAxis && !Array.isArray(option.yAxis) ?
+        { yAxis: { ...axis, ...option.yAxis, axisLabel: { ...axis.axisLabel, ...option.yAxis.axisLabel } } } : {}),
     });
     if (onClick) instance.on("click", (event) => onClick(event as Click));
   });
@@ -131,9 +133,10 @@ export function repositoryMap(target: HTMLElement, data: Analytics, select: (key
     }),
   })).filter((item) => item.children.length);
   chart(target, "Repository activity by project and observed event volume.", {
+    color: palettes,
     series: [{ type: "treemap", data: projects, roam: false, nodeClick: false, breadcrumb: { show: false },
       upperLabel: { show: true, height: 22, color: themeValue("--text"), fontSize: 10 },
-      label: { fontSize: 11, color: themeValue("--nav") },
+      label: { fontSize: 11, color: "#15241e" },
       itemStyle: { borderColor: themeValue("--panel"), borderWidth: 2, gapWidth: 2 },
       left: 0, right: 0, top: 0, bottom: 0 }],
   }, (point) => {
@@ -164,6 +167,17 @@ export function scatter(target: HTMLElement, label: string, axes: [string, strin
 }
 
 export function projectStream(target: HTMLElement, data: Analytics, click: (id: string) => void): void {
+  const [project] = data.projectSeries;
+  if (project && data.projectSeries.length === 1) {
+    chart(target, `Daily activity recorded for ${project.name}`, {
+      xAxis: { type: "category", data: data.daily.map((day) => day.day),
+        axisLabel: { formatter: (value: string) => axisDate.format(new Date(`${value}T00:00:00Z`)) } },
+      yAxis: { type: "value", minInterval: 1 },
+      series: [{ type: "bar", name: project.name, barMaxWidth: 18, data: project.days.map((value, index) =>
+        value || data.daily[index]?.known ? value : null) }],
+    }, () => click(project.id));
+    return;
+  }
   chart(target, "Project activity stream over the selected range", {
     singleAxis: { type: "time", bottom: 27, top: 13, left: 10, right: 10,
       axisLabel: { color: themeValue("--muted"), fontSize: 10 } },
@@ -190,7 +204,7 @@ export function flowMap(target: HTMLElement, data: Analytics): void {
 export function cumulativeFlow(target: HTMLElement, data: Analytics, open: () => void): void {
   chart(target, "Cumulative closed and in-progress pull requests from the observed cohort", {
     xAxis: { type: "category", boundaryGap: false, data: data.cumulative.map((entry) => entry.day),
-      axisLabel: { formatter: (value: string) => value.slice(5), color: themeValue("--muted"), fontSize: 10 } },
+      axisLabel: { formatter: (value: string) => axisDate.format(new Date(`${value}T00:00:00Z`)) } },
     yAxis: { type: "value", minInterval: 1 },
     series: (["closed", "wip"] as const).map((status) => ({
       name: status === "closed" ? "Closed" : "In progress", type: "line", stack: "cohort",

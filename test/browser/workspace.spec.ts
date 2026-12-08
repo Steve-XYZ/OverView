@@ -161,9 +161,16 @@ for (const [index, [view, heading]] of Object.entries(views).entries()) {
       await mkdir(snapshots, { recursive: true });
       await page.screenshot({ path: join(snapshots, `${String(index + 1).padStart(2, "0")}-${view}.jpg`), quality: 85, animations: "disabled" });
     }
-    await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
-    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    for (const width of [1024, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await expect.poll(() => page.locator(".chart canvas").evaluateAll((canvases) => canvases.every((canvas) => {
+        const bounds = canvas.getBoundingClientRect();
+        const plot = canvas.closest(".chart")!.getBoundingClientRect();
+        return bounds.right <= plot.right + 1;
+      }))).toBe(true);
+    }
     expect(errors).toEqual([]);
   });
 }
