@@ -1,3 +1,4 @@
+import { request } from "node:http";
 import { strict as assert } from "node:assert";
 import { after, describe, it } from "node:test";
 import { defaultConfig } from "../src/config/config.ts";
@@ -105,4 +106,19 @@ describe("the local server", () => {
     );
     assert.equal(response.status === 403 || response.status === 404 || response.status === 503, true);
   });
+});
+
+it("rejects a foreign Host and cross-site browser requests to local evidence", async () => {
+  const url = `http://127.0.0.1:${server.port}/api/intelligence`;
+  const status = (headers: Record<string, string>) => new Promise<number | undefined>((resolve, reject) => {
+    const requestToServer = request(url, { headers }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    requestToServer.once("error", reject);
+    requestToServer.end();
+  });
+  assert.equal(await status({ host: "different-origin.example" }), 403);
+  assert.equal(await status({ "sec-fetch-site": "cross-site" }), 403);
+  assert.equal((await fetch(url)).headers.get("Cross-Origin-Resource-Policy"), "same-origin");
 });

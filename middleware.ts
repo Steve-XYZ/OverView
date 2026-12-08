@@ -5,6 +5,9 @@ export const config = {
   matcher: [
     "/",
     "/account",
+    "/classic",
+    "/api/intelligence",
+    "/api/account",
     "/account.html",
     "/web/:path*",
     "/report/:path*",

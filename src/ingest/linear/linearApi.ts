@@ -39,6 +39,8 @@ export async function linearGraphql<T>(
   try {
     response = await fetchImpl(LINEAR_GRAPHQL_ENDPOINT, {
       method: "POST",
+      signal: AbortSignal.timeout(45_000),
+      redirect: "error",
       headers: {
         "content-type": "application/json",
         accept: "application/json",

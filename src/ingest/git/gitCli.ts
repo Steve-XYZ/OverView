@@ -126,6 +126,8 @@ export async function readGitLog(
         [
           "show",
           "--numstat",
+          "--no-ext-diff",
+          "--no-textconv",
           "--no-color",
           "--no-decorate",
           `--format=${format}`,

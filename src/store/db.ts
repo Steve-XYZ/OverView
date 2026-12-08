@@ -5,14 +5,17 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { MIGRATIONS } from "./schema.ts";
 
 export type Db = DatabaseSync;
 
 export function openDatabase(path: string): Db {
-  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  if (path !== ":memory:") {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    closeSync(openSync(path, "a", 0o600));
+  }
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA foreign_keys = ON");
@@ -28,16 +31,13 @@ export function migrate(db: Db): void {
       applied_at TEXT NOT NULL
     )
   `);
-  const applied = new Set(
-    db
-      .prepare("SELECT name FROM schema_migration")
-      .all()
-      .map((row) => String((row as { name: unknown }).name)),
-  );
   for (const migration of MIGRATIONS) {
-    if (applied.has(migration.name)) continue;
-    db.exec("BEGIN");
+    db.exec("BEGIN IMMEDIATE");
     try {
+      if (db.prepare("SELECT 1 FROM schema_migration WHERE name = ?").get(migration.name)) {
+        db.exec("COMMIT");
+        continue;
+      }
       db.exec(migration.sql);
       db.prepare("INSERT INTO schema_migration (name, applied_at) VALUES (?, ?)").run(
         migration.name,

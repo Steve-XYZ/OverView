@@ -8,3 +8,6 @@ overview.config.json
 *.db
 *.db-journal
 *.db-wal
+
+playwright-report/
+test-results/

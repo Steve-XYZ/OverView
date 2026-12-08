@@ -26,4 +26,6 @@ for (const [source, target] of files) {
 
 await cp(resolve(root, "src/web/assets"), resolve(root, "public/web/assets"), { recursive: true });
 
+await cp(resolve(root, "dist/web/workspace"), resolve(root, "public/web/workspace"), { recursive: true });
+
 console.log("copied hosted dashboard assets to public");

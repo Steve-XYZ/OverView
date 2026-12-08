@@ -1,0 +1,308 @@
+import { strict as assert } from "node:assert";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { defaultConfig } from "../src/config/config.ts";
+import type { LedgerFacts } from "../src/domain/facts.ts";
+import { analyticsQuery, buildAnalytics } from "../src/intelligence/analytics.ts";
+import { isEvidence, type Evidence } from "../src/intelligence/evidence.ts";
+import { askLocalModel } from "../src/intelligence/interpret.ts";
+import { renderReport, evidenceCsv } from "../src/intelligence/reports.ts";
+import { collectAgents } from "../src/ingest/intelligence/agents.ts";
+import { collectLinearHistory } from "../src/ingest/intelligence/linear.ts";
+import { collectDelivery } from "../src/ingest/intelligence/delivery.ts";
+import { importEvidence, importLcov } from "../src/ingest/intelligence/import.ts";
+import { buildLedgerPublication, buildPublication, isLedgerPublication } from "../src/publish/publish.ts";
+import { MIGRATIONS } from "../src/store/schema.ts";
+import { openDatabase } from "../src/store/db.ts";
+import { readExtension, storeEvidence } from "../src/store/intelligence.ts";
+import { commit, IDENTITY, linearIssue, seedDatabase, writeAll } from "./helpers/seed.ts";
+
+const now = Date.parse("2026-09-30T19:00:00Z");
+const base = Date.parse("2026-09-29T00:00:00Z");
+const hour = 3_600_000;
+const repo = "github:acme/service";
+const core = { repository: repo, source: "import" as const, label: "", url: null, text: {}, numbers: {} };
+const event = <K extends Evidence["kind"]>(value: Partial<Evidence<K>> & { kind: K; id: string }): Evidence<K> =>
+  ({ ...core, at: base, ...value }) as Evidence<K>;
+
+function build(events: readonly Evidence[], params = new URLSearchParams("days=7"), hosted = false) {
+  const ledger: LedgerFacts = {
+    collector: { timeZone: "UTC", identity: { githubLogin: "dev", gitEmails: [], gitEmailsConfigured: true },
+      linearSyncStatus: "unknown", sync: { lastRunAt: null, status: null, since: null, warnings: [] } },
+    commits: [], reviews: [], repositoryDays: [], linearIssues: [], pullRequestLinks: [], commitLinks: [],
+    repositories: [{ key: repo, slug: "acme/service", localPath: null, defaultRef: null, headSha: null, headCommittedAt: null, lastSyncedAt: null }],
+    pullRequests: [1, 2, 3, 4].map((number) => ({
+      repositoryKey: repo, authorLogin: "dev", number, title: `Feature ${number}`, state: "MERGED", authoredByViewer: true,
+      createdAtMs: base - hour * number, mergedAtMs: base, updatedAtMs: base,
+      additions: 7, deletions: 3, changedFiles: 1, mergeCommitSha: null, sourceUrl: null, recordedAt: new Date(now).toISOString(),
+    })),
+    intelligence: { events, coverage: [], projects: [] },
+  };
+  return buildAnalytics(ledger, analyticsQuery(params, now, "UTC")!, params, hosted);
+}
+
+test("reconciles DORA cohorts without treating unknown outcomes as successful", () => {
+  const deployment = (id: string, text: Evidence<"deployment">["text"], at = base, label = "Deployment") =>
+    event({ kind: "deployment", id, at, text: { environment: "production", ...text }, numbers: { committedAt: base - hour }, label });
+  const data = build([
+    deployment("d1", { sha: "a", outcome: "intervention" }, base, "planned"),
+    deployment("d2", { sha: "b", outcome: "success" }, base + hour, "remediation"),
+    deployment("d3", { sha: "b" }, base + hour * 2),
+    deployment("pre", { outcome: "failed-before-release" }),
+    deployment("staging", { environment: "staging", outcome: "success" }),
+    event({ kind: "incident", id: "i1", at: base + hour, text: { deployment: "d1" }, numbers: { resolvedAt: base + hour * 3 } }),
+    event({ kind: "remediation", id: "r1", text: { deployment: "d2", incident: "i1" } }),
+  ], new URLSearchParams("days=7&metric=changeLead"));
+  assert.equal(data.values.deploymentFrequency?.value, 3 / 7);
+  assert.equal(data.values.changeLead?.value, 1.5);
+  assert.equal(data.values.changeFail?.value, 50);
+  assert.equal(data.values.recovery?.value, 2);
+  assert.equal(data.values.rework?.value, 50);
+  assert.equal(data.evidence.total, 2);
+  assert.equal(data.values.mergeTime?.p90, 3.7);
+  assert.equal(data.values.testCoverage?.value, null);
+});
+
+test("uses paired comparisons and explicit delivery links for agent metrics", () => {
+  const data = build([
+    event({ kind: "session", id: "s", numbers: { finishedAt: base + 200 }, text: { harness: "opencode", model: "model" } }),
+    event({ kind: "session", id: "s2", at: base + 10, numbers: { finishedAt: base + 100 }, text: { harness: "opencode" } }),
+    event({ kind: "turn", id: "t1", text: { session: "s", model: "model" }, numbers: { estimatedUsd: 0.02, duration: 500, input: 200 } }),
+    event({ kind: "turn", id: "t2", text: { session: "s", model: "model" }, numbers: { duration: 1000 } }),
+    event({ kind: "turn", id: "t3", text: { session: "s", model: "model" }, numbers: { estimatedUsd: 0.01 } }),
+    event({ kind: "tool", id: "tool", text: { session: "s", outcome: "failed" } }),
+    event({ kind: "attribution", id: "a", text: { session: "s", target: repo + "#1", outcome: "verified" } }),
+    event({ kind: "attribution", id: "b", text: { session: "s", target: repo + "#2", outcome: "inferred" } }),
+  ]);
+  assert.equal(data.models[0]?.pairedSamples, 1);
+  assert.equal(data.models[0]?.pairedCost, 0.02);
+  assert.equal(data.models[0]?.pairedSeconds, 0.5);
+  assert.equal(data.values.actualUsd?.value, null);
+  assert.equal(data.values.estimatedUsd?.value, 0.03);
+  assert.equal(data.values.peakConcurrency?.value, 2);
+  assert.equal(data.values.costOutcome?.value, null);
+  assert.equal(data.values.outcomes?.value, 1);
+  assert.equal(data.values.toolFailure?.value, 100);
+  assert.match(renderReport(data, "agents"), /API-equivalent cost.*metric=estimatedUsd/);
+});
+
+test("matches date ranges by civil day across DST and rejects invalid ranges", () => {
+  const stamp = Date.parse("2026-03-08T18:00:00Z");
+  const query = analyticsQuery(new URLSearchParams("days=7"), stamp, "America/New_York")!;
+  assert.equal(query.window.days, 7);
+  assert.equal(query.previous.days, 7);
+  assert.equal(query.previous.endDayKey, "2026-03-01");
+  assert.equal(analyticsQuery(new URLSearchParams("from=2026-02-30&to=2026-03-05"), stamp, "UTC"), null);
+});
+
+test("uses all days in a supported range and exposes consistently paginated evidence at volume", () => {
+  const events = Array.from({ length: 60_000 }, (_, index) => event({
+    kind: "turn", id: String(index), at: base + index,
+    text: { model: "model" }, numbers: { input: 1, output: 2 },
+  }));
+  const data = build(events, new URLSearchParams("days=365&metric=input&page=10"));
+  assert.equal(data.values.input?.value, 60_000);
+  assert.equal(data.evidence.total, 60_000);
+  assert.equal(data.evidence.rows.length, 40);
+  assert.equal(data.evidence.rows[0]?.id, "59599");
+});
+
+test("validates quarantine boundaries and leaves the ledger intact on malformed import", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-import-"));
+  const db = openDatabase(":memory:");
+  try {
+    const path = join(dir, "events.jsonl");
+    const fixture = event({ kind: "test", id: "smoke", numbers: { passed: 30, failed: 2 } });
+    await writeFile(path, `${JSON.stringify(fixture)}\nnot-json\n`);
+    await assert.rejects(importEvidence(db, path), /line 2/);
+    assert.equal(readExtension(db, 0, now).events.length, 0);
+    await writeFile(path, JSON.stringify(fixture) + "\n");
+    assert.equal(await importEvidence(db, path), 1);
+    assert.equal(await importEvidence(db, path), 1);
+    assert.equal(readExtension(db, 0, now).events.length, 1);
+    assert.equal(isEvidence({ ...fixture, numbers: { command: 123 } }), false);
+    assert.equal(isEvidence(event({ kind: "quota", id: "quota", numbers: { resetAt: 1e99 } })), false);
+    assert.match(evidenceCsv([{ id: "=2+2", at: base, repository: null, label: "\r=3+3", source: "import", value: 1, url: null }]), /"'=2\+2"/);
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("publishes only opted-in extension fields and aliases detected repositories in snapshots and facts", () => {
+  const seeded = seedDatabase();
+  try {
+    const r = seeded.db.prepare("SELECT key, local_path, slug FROM repository").get()!;
+    const repository = String(r.key);
+    const path = String(r.local_path);
+    const slug = String(r.slug);
+    writeAll(seeded, { commits: [commit({ sha: "sha-private", subject: "do not send commit", authoredAt: new Date(base - hour).toISOString(),
+      committedAt: new Date(base - hour).toISOString(), syncRunId: seeded.syncRunId })] });
+    const config = { ...defaultConfig(), identity: IDENTITY, repositories: [{ path, alias: "safe-alias" }],
+      intelligence: { publish: ["agents", "delivery"] as const } };
+    storeEvidence(seeded.db, [
+      event({ kind: "session", id: "private-native-id", repository, label: "raw prompt", text: { model: "/home/private-model", machine: "private-host", harness: "codex" } }),
+      event({ kind: "turn", id: "private-turn", repository, text: { session: "private-native-id", provider: "secret-provider" }, numbers: { input: 100 } }),
+      event({ kind: "deployment", id: "deploy", repository, text: { environment: "production", sha: "sha-private" } }),
+      event({ kind: "session", id: "foreign", repository: "/absolute/private/path" }),
+    ]);
+    const publication = buildLedgerPublication(seeded.db, config, now);
+    const serialized = JSON.stringify(publication);
+    assert.equal(isLedgerPublication(JSON.parse(serialized)), true);
+    for (const secret of [slug, path, "do not send commit", "raw prompt", "private-native-id", "private-turn", "/home/private-model",
+      "private-host", "secret-provider", "/absolute/private/path"]) assert.ok(!serialized.includes(secret), secret);
+    assert.ok(serialized.includes("safe-alias"));
+    assert.ok(!JSON.stringify(buildPublication(seeded.db, config, now)).includes(slug));
+    assert.equal(publication.facts.intelligence?.events.find((entry) => entry.kind === "deployment")?.numbers.committedAt,
+      base - hour);
+    const off = buildLedgerPublication(seeded.db, defaultConfig(), now);
+    assert.equal(off.facts.intelligence, undefined);
+    assert.equal(isLedgerPublication(off), true);
+  } finally { seeded.db.close(); }
+});
+
+test("reads sanitized native records from Codex, Claude Code, OpenCode, and T3 Code", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-harness-"));
+  const db = openDatabase(":memory:");
+  const ts = new Date(base).toISOString();
+  try {
+    const codex = join(dir, "codex");
+    const claude = join(dir, "claude");
+    await mkdir(codex);
+    await mkdir(claude);
+    const log = (entries: unknown[]) => entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    await writeFile(join(codex, "session.jsonl"), log([
+      { timestamp: ts, type: "session_meta", payload: { id: "codex-1", cwd: "/private", instructions: "SECRET" } },
+      { timestamp: ts, type: "turn_context", payload: { model: "gpt-5", cwd: "/private" } },
+      { timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 5, output_tokens: 25 } } } },
+      { timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100, cached_input_tokens: 5, output_tokens: 25 } } } },
+    ]));
+    await writeFile(join(claude, "session.jsonl"), log([{ timestamp: ts, type: "assistant", sessionId: "claude-1",
+      cwd: "/private", message: { id: "m1", model: "claude-4", usage: { input_tokens: 9, output_tokens: 12, cache_read_input_tokens: 20 },
+        content: [{ type: "tool_use", id: "c1", name: "Bash", input: { command: "SECRET" } }] } }]));
+    const open = join(dir, "opencode.db");
+    const native = new DatabaseSync(open);
+    native.exec(`CREATE TABLE session(id, parent_id, directory, time_created, time_updated);
+      CREATE TABLE message(id, session_id, data, time_created, time_updated);
+      CREATE TABLE part(id, session_id, data, time_created, time_updated);`);
+    native.prepare("INSERT INTO session VALUES (?, NULL, ?, ?, ?)").run("oc1", "/private", base, base + 200);
+    native.prepare("INSERT INTO message VALUES (?, ?, ?, ?, ?)").run("m1", "oc1", JSON.stringify({
+      role: "assistant", modelID: "gemini-3", providerID: "google", cost: 0.03,
+      time: { created: base, completed: base + 200 }, tokens: { input: 120, output: 30, cache: { read: 9 } },
+    }), base, base + 200);
+    native.close();
+    const t3 = join(dir, "statev2.sqlite");
+    const t3db = new DatabaseSync(t3);
+    t3db.exec(`CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY, stream_id, event_id, event_type,
+      payload_json, occurred_at, metadata_json, application_event_version, aggregate_kind);`);
+    const put = t3db.prepare("INSERT INTO orchestration_events VALUES (NULL, ?, ?, ?, ?, ?, ?, 2, 'thread')");
+    put.run("t3-1", "te1", "thread.created", JSON.stringify({ worktreePath: "/private", title: "SECRET" }), ts, "{}");
+    put.run("t3-1", "te2", "provider-turn.updated", JSON.stringify({ id: "turn-1", model: "gpt-5",
+      startedAt: ts, completedAt: new Date(base + 200).toISOString(), turnTokenUsage: { inputTokens: 140, outputTokens: 21 } }), ts, '{"driver":"codex"}');
+    t3db.close();
+    const config = { ...defaultConfig(), intelligence: { agents: { codex, claude, opencode: open, t3 } } };
+    assert.deepEqual(await collectAgents(db, config), []);
+    assert.deepEqual(await collectAgents(db, config), []);
+    const records = readExtension(db, 0, now).events;
+    assert.equal(records.filter((item) => item.kind === "session").length, 4);
+    const turns = records.filter((item) => item.kind === "turn");
+    assert.equal(turns.length, 4);
+    assert.equal(turns.find((turn) => turn.source === "claude")?.numbers.input, 29);
+    assert.equal(turns.find((turn) => turn.source === "opencode")?.numbers.estimatedUsd, 0.03);
+    assert.ok(!JSON.stringify(records).includes("SECRET"));
+    assert.ok(!JSON.stringify(records).includes("/private"));
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("GitHub REST delivery adapter keeps a CI rerun but requires confirmed production success", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    const date = new Date(base).toISOString();
+    const fake = async (url: string): Promise<unknown[]> => {
+      if (url.includes("/jobs?")) return [{ started_at: date, completed_at: new Date(base + hour).toISOString(), conclusion: "success" }];
+      if (url.includes("attempts/1")) return [{ id: 9, created_at: date, run_started_at: date, run_attempt: 1, status: "completed", conclusion: "failure" }];
+      if (url.includes("actions/runs")) return [{ id: 9, created_at: date, run_started_at: date, run_attempt: 2, status: "completed", conclusion: "success" }];
+      if (url.endsWith("statuses?per_page=100")) return [{ state: "success", created_at: date }];
+      if (url.includes("/deployments?")) return [{ id: 2, production_environment: false, created_at: date }, { id: 3, production_environment: true, created_at: date }];
+      if (url.includes("/releases?")) return [{ id: 17, published_at: date, name: "v1" }];
+      return [];
+    };
+    assert.deepEqual(await collectDelivery(db, repo, "acme/service", [], "dev", base, fake), []);
+    const events = readExtension(db, 0, now).events;
+    assert.equal(events.filter((entry) => entry.kind === "ci").length, 2);
+    assert.equal(build(events).values.ciDuration?.value, 1);
+    assert.equal(events.filter((entry) => entry.kind === "deployment").length, 1);
+    assert.equal(events.filter((entry) => entry.kind === "release").length, 1);
+  } finally { db.close(); }
+});
+
+test("local model request receives aggregate definitions without evidence rows", async () => {
+  const data = build([]);
+  const answer = await askLocalModel("local-model", "How many merges?", data, async (url, init) => {
+    if (url === "http://127.0.0.1:11434/api/show") return Response.json({ capabilities: ["completion"] });
+    assert.equal(url, "http://127.0.0.1:11434/api/chat");
+    assert.doesNotMatch(String(init?.body), /Feature 1|github:acme\/service/);
+    return Response.json({ message: { content: "Four PRs merged [merges]." } });
+  });
+  assert.match(answer, /Four PRs/);
+});
+
+
+test("migrates a pre-intelligence SQLite database in place and preserves prior rows", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-migration-"));
+  try {
+    const path = join(dir, "ledger.db");
+    const old = new DatabaseSync(path);
+    old.exec("CREATE TABLE schema_migration(name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)");
+    for (const migration of MIGRATIONS.slice(0, 2)) {
+      old.exec(migration.sql);
+      old.prepare("INSERT INTO schema_migration VALUES (?, ?)").run(migration.name, "2026-01-01");
+    }
+    old.exec("INSERT INTO repository (key, slug) VALUES ('github:acme/service', 'acme/service')");
+    old.close();
+    const db = openDatabase(path);
+    try {
+      assert.equal(db.prepare("SELECT slug FROM repository").get()?.slug, "acme/service");
+      storeEvidence(db, [event({ kind: "session", id: "new" })]);
+      assert.equal(readExtension(db, 0, now).events.length, 1);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM schema_migration").get()?.n, MIGRATIONS.length);
+    } finally { db.close(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("collects only actual Linear reopen transitions and keeps the source cursor idempotent", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    const issue = linearIssue({ id: "stable", identifier: "APP-42", completedAt: new Date(base + 4 * hour).toISOString(), syncRunId: 1 });
+    let calls = 0;
+    const fixture = async () => {
+      calls++;
+      return Response.json({ data: { issue: { history: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          { id: "start", createdAt: new Date(base).toISOString(), fromState: { type: "unstarted" }, toState: { type: "started" } },
+          { id: "reopened", createdAt: new Date(base + hour).toISOString(), fromState: { type: "completed" }, toState: { type: "started" } },
+          { id: "different-state", createdAt: new Date(base + 3 * hour).toISOString(), fromState: { type: "started" }, toState: { type: "completed" } },
+        ],
+      } } } });
+    };
+    assert.equal(await collectLinearHistory(db, [issue], "fixture", fixture), 0);
+    assert.equal(await collectLinearHistory(db, [issue], "fixture", fixture), 0);
+    assert.equal(calls, 1);
+    const data = build(readExtension(db, base, now).events);
+    assert.equal(data.values.reopened?.value, 1);
+    assert.equal(data.values.linearActiveCycle?.value, 4);
+  } finally { db.close(); }
+});
+
+test("deduplicates repeated LCOV file lines and uses measured lines as the denominator", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-lcov-"));
+  const db = openDatabase(":memory:");
+  try {
+    const path = join(dir, "lcov.info");
+    await writeFile(path, "SF:src/foo.ts\nDA:1,1\nDA:2,0\nend_of_record\nSF:src/foo.ts\nDA:1,0\nDA:2,1\nDA:3,0\nend_of_record");
+    assert.equal(await importLcov(db, path, repo, base), 3);
+    const data = build(readExtension(db, 0, now).events);
+    assert.ok(Math.abs((data.values.testCoverage?.value ?? 0) - 200 / 3) < 1e-9);
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});

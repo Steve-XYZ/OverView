@@ -1,20 +1,25 @@
 {
   "identity": {
     "githubLogin": "your-login",
-    "gitEmails": ["you@example.com", "1234567+you@users.noreply.github.com"]
+    "gitEmails": [
+      "you@example.com",
+      "1234567+you@users.noreply.github.com"
+    ]
   },
   "repositories": [
     {
       "path": "~/src/personal-project",
       "githubRepo": "you/personal-project",
       "defaultBranch": "main",
-      "hostedDetail": "detailed"
+      "hostedDetail": "redacted",
+      "codebase": true
     },
     {
       "path": "~/src/work-project",
       "githubRepo": "company/work-project",
       "defaultBranch": "main",
-      "hostedDetail": "redacted"
+      "hostedDetail": "redacted",
+      "alias": "work-project"
     }
   ],
   "sync": {
@@ -28,9 +33,27 @@
     "**/*.generated.*"
   ],
   "database": ".overview/overview.db",
-  "server": { "port": 4317, "host": "127.0.0.1" },
+  "server": {
+    "port": 4317,
+    "host": "127.0.0.1"
+  },
   "publish": {
     "endpoint": "https://your-overview.vercel.app/api/publish",
     "redactLinearDetails": true
+  },
+  "intelligence": {
+    "delivery": true,
+    "agents": {},
+    "publish": [],
+    "projects": [
+      {
+        "id": "personal-project",
+        "name": "Personal Project",
+        "category": "personal",
+        "repositories": [
+          "github:you/personal-project"
+        ]
+      }
+    ]
   }
 }

@@ -14,6 +14,13 @@
  *   overview doctor                    diagnose what would make collection incomplete
  */
 
+import { importEvidence, importLcov } from "./ingest/intelligence/import.ts";
+import { deleteEvidence, readExtension } from "./store/intelligence.ts";
+import { collectFacts } from "./store/facts.ts";
+import { analyticsQuery, buildAnalytics } from "./intelligence/analytics.ts";
+import { renderReport, reportTypes, type ReportType } from "./intelligence/reports.ts";
+import { sources } from "./intelligence/evidence.ts";
+import { currentTimeZone } from "./domain/time.ts";
 import { parseArgs } from "node:util";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,7 +76,10 @@ const USAGE = `overview — what did I ship?
   overview repo add <path> [--github owner/name]
   overview repo list
   overview sync [--days N] [--only <text>] [--no-github] [--no-linear]
-  overview report [--days N]
+  overview report [--days N] [--type daily|weekly|monthly|project|agents|performance|annual]
+  overview evidence import <events.jsonl>
+  overview evidence lcov <lcov.info> --repository <key>
+  overview evidence delete <source> --confirm
   overview publish [--endpoint <https-url>] [--snapshot-only]
   overview serve [--port N] [--host H]
   overview collector install [--interval <seconds>] [--now]
@@ -100,6 +110,9 @@ async function run(argv: string[]): Promise<void> {
         break;
       case "sync":
         await commandSync(rest);
+        break;
+      case "evidence":
+        await commandEvidence(rest);
         break;
       case "report":
         await commandReport(rest);
@@ -209,7 +222,7 @@ async function commandInit(argv: string[]): Promise<void> {
   for (const path of repoPaths) {
     await assertGitRepository(path);
     const slug = await detectGithubSlug(path);
-    repositories.push({ path, ...(slug === null ? {} : { githubRepo: slug }) });
+    repositories.push({ path, hostedDetail: "redacted", ...(slug === null ? {} : { githubRepo: slug }) });
   }
 
   let githubLogin: string | null = null;
@@ -225,6 +238,8 @@ async function commandInit(argv: string[]): Promise<void> {
     ...defaultConfig(),
     identity: { githubLogin, gitEmails: await readConfiguredEmails(repoPaths) },
     repositories,
+    intelligence: { delivery: true },
+    publish: { endpoint: null, redactLinearDetails: true },
   };
 
   await saveConfig(configPath, config);
@@ -279,6 +294,7 @@ async function commandRepo(argv: string[]): Promise<void> {
   const slug = values.github ?? (await detectGithubSlug(path));
   const entry: RepoConfig = {
     path,
+    hostedDetail: "redacted",
     ...(slug === null ? {} : { githubRepo: slug }),
     ...(values.branch === undefined ? {} : { defaultBranch: values.branch }),
   };
@@ -346,12 +362,42 @@ async function commandSync(argv: string[]): Promise<void> {
   }
 }
 
+async function commandEvidence(argv: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args: argv, options: { config: { type: "string" }, confirm: { type: "boolean" }, repository: { type: "string" } }, allowPositionals: true,
+  });
+  const [action, target, extra] = positionals;
+  if (!target || extra || (action !== "import" && action !== "delete" && action !== "lcov")) {
+    throw new Error("Use evidence import <events.jsonl> or evidence delete <source> --confirm.");
+  }
+  if (action === "delete" && (!values.confirm || !sources.some((source) => source === target))) {
+    throw new Error("Choose a valid source and pass --confirm to delete its extension evidence.");
+  }
+  const { databasePath } = await loadConfig(values.config);
+  const db = openDatabase(databasePath);
+  try {
+    if (action === "lcov") {
+      if (!values.repository || !db.prepare("SELECT 1 FROM repository WHERE key=?").get(values.repository)) {
+        throw new Error("Pass a configured and synced repository key with --repository.");
+      }
+      const lines = await importLcov(db, resolve(target), values.repository);
+      process.stdout.write(`Imported line coverage for ${lines} measured lines.\n`);
+      return;
+    }
+    const count = action === "import" ? await importEvidence(db, resolve(target)) : deleteEvidence(db, target);
+    process.stdout.write(`${count} evidence records ${action === "import" ? "imported" : "deleted"}.\n`);
+  } finally {
+    db.close();
+  }
+}
+
 /* ------------------------------------------------------------------- report */
 
 async function commandReport(argv: string[]): Promise<void> {
   const { values } = parseArgs({
     args: argv,
-    options: { config: { type: "string" }, days: { type: "string" }, json: { type: "boolean" } },
+    options: { config: { type: "string" }, days: { type: "string" }, json: { type: "boolean" },
+      type: { type: "string" }, from: { type: "string" }, to: { type: "string" }, project: { type: "string" } },
     allowPositionals: false,
   });
 
@@ -360,6 +406,23 @@ async function commandReport(argv: string[]): Promise<void> {
   const db = openDatabase(databasePath);
   try {
     const days = values.days === undefined ? DEFAULT_WINDOW_DAYS : Number.parseInt(values.days, 10);
+    if (values.type !== undefined) {
+      if (!Object.hasOwn(reportTypes, values.type)) throw new Error("Unknown report type.");
+      const defaults: Record<ReportType, number> = { daily: 1, weekly: 7, monthly: 30, project: 30, agents: 30, performance: 90, annual: 365 };
+      const type = values.type as ReportType;
+      const params = new URLSearchParams({ days: values.days ?? String(defaults[type]) });
+      for (const key of ["from", "to", "project"] as const) {
+        if (values[key] !== undefined) params.set(key, values[key]);
+      }
+      const query = analyticsQuery(params, Date.now(), currentTimeZone());
+      if (query === null) throw new Error("Invalid report date range.");
+      const facts = collectFacts(db, { fromMs: query.readFrom, toMs: query.window.toMs }, config.identity, query.window.timeZone);
+      const intelligence = readExtension(db, query.readFrom, query.window.toMs, config.intelligence?.projects);
+      const data = buildAnalytics({ ...facts, intelligence }, query, params);
+      process.stdout.write(values.json ? JSON.stringify(data, null, 2) + "\n" :
+        renderReport(data, type, params, `http://${config.server.host}:${config.server.port}`));
+      return;
+    }
     const summary = buildSummary(db, createWindow(days), config.identity);
     process.stdout.write(
       values.json === true ? `${JSON.stringify(summary, null, 2)}\n` : renderTextReport(summary),

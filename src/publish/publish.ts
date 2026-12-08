@@ -1,3 +1,6 @@
+import { isExtension, type Extension } from "../intelligence/evidence.ts";
+import { publishExtension } from "../intelligence/redaction.ts";
+import { readExtension } from "../store/intelligence.ts";
 /** The only path by which local data crosses into the hosted mirror. */
 
 import { createHash } from "node:crypto";
@@ -40,9 +43,9 @@ export const MIN_COVERAGE_DAYS = 90;
 export const MAX_PUBLICATION_BYTES = 3_500_000;
 
 /** Per-table record caps, so one publication cannot enqueue an unbounded write. */
-const MAX_RECORDS: Readonly<Record<keyof LedgerFacts, number>> = {
+const MAX_RECORDS: Readonly<Record<Exclude<keyof LedgerFacts, "intelligence">, number>> = {
   collector: 1,
-  repositories: 200,
+  repositories: 2_000,
   repositoryDays: 200_000,
   commits: 200_000,
   pullRequests: 50_000,
@@ -98,6 +101,7 @@ type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<
 interface RepositoryRule {
   readonly names: ReadonlySet<string>;
   readonly publishedName: string;
+  readonly originalName: string;
   readonly redacted: boolean;
 }
 
@@ -116,7 +120,11 @@ export function buildPublication(
   config: OverviewConfig,
   now: number = Date.now(),
 ): PublicationEnvelope {
-  const snapshots = buildSnapshots(db, config, now, protectedIssues(db, config, now));
+  const timeZone = currentTimeZone();
+  const window = createWindow(coverageDays(config), now, timeZone);
+  const facts = collectFacts(db, window, config.identity, timeZone);
+  const resolved = publicationConfig(config, facts);
+  const snapshots = buildSnapshots(db, resolved, now, issuesTouchingRedactedRepositories(facts, resolved));
   return {
     schemaVersion: PUBLICATION_SCHEMA_VERSION,
     publicationId: snapshotPublicationId(snapshots),
@@ -153,8 +161,23 @@ export function buildLedgerPublication(
     config.identity,
     timeZone,
   );
-  const facts = redactFacts(collected, config);
-  const snapshots = buildSnapshots(db, config, now, issuesTouchingRedactedRepositories(collected, config));
+  const resolved = publicationConfig(config, collected);
+  const raw = readExtension(db, coverage.fromMs, coverage.toMs, config.intelligence?.projects);
+  const pullsBySha = new Map(collected.pullRequests.flatMap((pull) => pull.mergeCommitSha === null || pull.mergedAtMs === null
+    ? [] : [[`${pull.repositoryKey}:${pull.mergeCommitSha}`, `${pull.repositoryKey}#${pull.number}`] as const]));
+  const findCommit = db.prepare(`SELECT c.committed_at_ms FROM commit_event c JOIN repository r ON c.repository_id = r.id
+    WHERE c.sha = ? AND r.key = ?`);
+  const extension: Extension = { ...raw, events: raw.events.map((event) => {
+    if (event.kind !== "deployment" || !event.text.sha) return event;
+    const value = event.numbers.committedAt ?? findCommit.get(event.text.sha, event.repository)?.committed_at_ms;
+    const pullRequest = pullsBySha.get(`${event.repository}:${event.text.sha}`);
+    return { ...event,
+      numbers: typeof value === "number" ? { ...event.numbers, committedAt: value } : event.numbers,
+      text: pullRequest === undefined ? event.text : { ...event.text, pullRequest },
+    };
+  }) };
+  const facts = redactFacts({ ...collected, intelligence: extension }, resolved);
+  const snapshots = buildSnapshots(db, resolved, now, issuesTouchingRedactedRepositories(collected, resolved));
 
   return {
     schemaVersion: LEDGER_SCHEMA_VERSION,
@@ -188,18 +211,12 @@ function buildSnapshots(
   ) as unknown as PublishedSnapshots;
 }
 
-/** The global Linear rule, for the snapshot-only path that never collects facts. */
-function protectedIssues(
-  db: Db,
-  config: OverviewConfig,
-  now: number,
-): ReadonlySet<string> {
-  const timeZone = currentTimeZone();
-  const window = createWindow(coverageDays(config), now, timeZone);
-  return issuesTouchingRedactedRepositories(
-    collectFacts(db, { fromMs: window.fromMs, toMs: window.toMs }, config.identity, timeZone),
-    config,
-  );
+function publicationConfig(config: OverviewConfig, facts: LedgerFacts): OverviewConfig {
+  const detected = new Map(facts.repositories.filter((repo) => repo.localPath !== null).map((repo) => [repo.localPath, repo.slug]));
+  return { ...config, repositories: config.repositories.map((repo) => {
+    const slug = repo.githubRepo ?? detected.get(repo.path);
+    return slug ? { ...repo, githubRepo: slug } : repo;
+  }) };
 }
 
 /* --------------------------------------------------------------- redaction */
@@ -213,16 +230,21 @@ function protectedIssues(
  * are retained, because without them there is no dashboard.
  */
 export function redactFacts(facts: LedgerFacts, config: OverviewConfig): LedgerFacts {
-  const repository = repositoryResolver(config);
-  const redactedIssue = issuesTouchingRedactedRepositories(facts, config);
+  const resolvedConfig = publicationConfig(config, facts);
+  const repository = repositoryResolver(resolvedConfig);
+  const redactedIssue = issuesTouchingRedactedRepositories(facts, resolvedConfig);
+  const intelligence: Extension | undefined = facts.intelligence && config.intelligence?.publish?.length
+    ? publishExtension(facts.intelligence, resolvedConfig, repository,
+      new Set(facts.repositories.map((repo) => repo.key))) : undefined;
 
   return {
-    collector: redactCollector(facts.collector, config),
+    ...(intelligence === undefined ? {} : { intelligence }),
+    collector: redactCollector(facts.collector, resolvedConfig),
     repositories: facts.repositories.map((repo): RepositoryFact => {
       const rule = repository(repo.key);
       return {
         ...repo,
-        key: repo.key.toLowerCase().startsWith("path:") ? rule.key : repo.key,
+        key: rule.key,
         slug: rule.slug,
         // A local checkout path is never useful to the hosted dashboard.
         localPath: null,
@@ -383,9 +405,10 @@ export function redactForPublishing(
     recentReviews: summary.recentReviews.map(redactEntry),
     repositories: summary.repositories.map((status) => {
       const rule = repository(status.slug ?? status.key);
+      const identity = repositoryResolver(config)(status.key);
       return {
         ...status,
-        key: status.key.startsWith("path:") ? rule.name : status.key,
+        key: identity.key,
         slug: rule.name,
         // Local checkout paths are never useful to the hosted dashboard.
         localPath: null,
@@ -427,7 +450,7 @@ function repositoryResolver(config: OverviewConfig): (repositoryKey: string) => 
     const rule = rules.find((candidate) => candidate.names.has(lower));
     if (rule !== undefined) {
       return {
-        key: lower.startsWith("path:") ? rule.publishedName : repositoryKey,
+        key: lower.startsWith("path:") || rule.publishedName !== rule.originalName ? rule.publishedName : repositoryKey,
         slug: rule.publishedName,
         redacted: rule.redacted,
       };
@@ -446,9 +469,10 @@ function repositoryRule(repo: RepoConfig, index: number): RepositoryRule {
     : `github:${repo.githubRepo.toLowerCase()}`;
   const publishedName = repo.githubRepo ?? `local-repository-${index + 1}`;
   return {
-    names: new Set([key.toLowerCase(), repo.githubRepo?.toLowerCase() ?? key.toLowerCase()]),
-    publishedName,
-    redacted: repo.hostedDetail === "redacted",
+    names: new Set([key.toLowerCase(), `path:${repo.path.toLowerCase()}`, repo.githubRepo?.toLowerCase() ?? key.toLowerCase()]),
+    publishedName: repo.alias ?? publishedName,
+    originalName: publishedName,
+    redacted: repo.alias !== undefined || repo.hostedDetail === "redacted",
   };
 }
 
@@ -462,10 +486,15 @@ function withoutIdentity(emails: readonly string[], config: OverviewConfig): str
 }
 
 function redactLocalPaths(value: string, repositories: readonly RepoConfig[]): string {
-  return repositories.reduce(
-    (redacted, repo) => redacted.replaceAll(repo.path, "[local path]"),
-    value,
-  );
+  let scrubbed = value;
+  for (const repo of repositories) {
+    if (repo.path.length > 0) scrubbed = scrubbed.replaceAll(repo.path, "[checkout]");
+    if (repo.alias && repo.githubRepo) {
+      const escaped = repo.githubRepo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      scrubbed = scrubbed.replace(new RegExp(escaped, "gi"), repo.alias);
+    }
+  }
+  return scrubbed;
 }
 
 /* ------------------------------------------------------------------ upload */
@@ -590,12 +619,13 @@ function readCoverage(value: unknown): PublicationCoverage | null {
 function isLedgerFacts(value: unknown): value is LedgerFacts {
   if (!isRecord(value)) return false;
   const keys = Object.keys(MAX_RECORDS);
-  if (!hasOnlyKeys(value, keys)) return false;
+  if (!hasOnlyKeys(value, value["intelligence"] === undefined ? keys : [...keys, "intelligence"])) return false;
+  if (value["intelligence"] !== undefined && !isExtension(value["intelligence"])) return false;
   for (const key of keys) {
     if (key === "collector") continue;
     const list = value[key];
     if (!Array.isArray(list)) return false;
-    if (list.length > (MAX_RECORDS[key as keyof LedgerFacts] ?? 0)) return false;
+    if (list.length > (MAX_RECORDS[key as keyof typeof MAX_RECORDS] ?? 0)) return false;
   }
   return (
     isCollectorFacts(value["collector"]) &&

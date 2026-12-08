@@ -1,3 +1,9 @@
+import { collectDependencies } from "./intelligence/dependencies.ts";
+import { collectLinearHistory } from "./intelligence/linear.ts";
+import { collectAgents } from "./intelligence/agents.ts";
+import { collectDelivery } from "./intelligence/delivery.ts";
+import { collectCodebase } from "./intelligence/codebase.ts";
+import { storeEvidence } from "../store/intelligence.ts";
 /**
  * Sync orchestration: the seam between collectors and storage.
  *
@@ -117,7 +123,9 @@ export async function sync(
     }
   }
 
-  const linear = await syncLinear(db, { syncRunId, skipLinear: options.skipLinear, log, warnings });
+  const linear = await syncLinear(db, { syncRunId, skipLinear: options.skipLinear, log, warnings, history: config.intelligence?.delivery === true });
+
+  warnings.push(...await collectAgents(db, config));
 
   const ok = results.every((result) => result.error === null) && linear.error === null;
   finishSyncRun(
@@ -186,6 +194,13 @@ async function syncRepo(
     deleteUnseenCommits(db, id, Date.parse(context.sinceIso), context.syncRunId);
     return id;
   });
+  const since = Date.parse(context.sinceIso);
+  const through = Date.now();
+  storeEvidence(db, [], [{
+    source: "git", kind: "commits", repository: collected.repository.key, from: since, through,
+    status: collected.warnings.length === 0 && config.identity.gitEmails.length > 0 ? "complete" : "partial",
+  }]);
+  if (repo.codebase) context.warnings.push(...await collectCodebase(db, repo, collected.repository, config, since));
   context.log(`  ${collected.commits.length} commits from ${collected.repository.defaultRef}`);
 
   const slug = collected.repository.slug;
@@ -223,6 +238,14 @@ async function syncRepo(
     upsertPullRequests(db, repositoryId, gh.pullRequests);
     upsertReviews(db, repositoryId, gh.reviews);
   });
+  storeEvidence(db, [], (["merges", "reviews"] as const).map((kind) => ({
+    source: "github", kind, repository: collected.repository.key, from: since, through: Date.now(),
+    status: gh.warnings.length === 0 && config.identity.githubLogin === context.github ? "complete" : "partial",
+  })));
+  if (repo.codebase) context.warnings.push(...await collectDependencies(db, collected.repository.key, slug));
+  if (config.intelligence?.delivery) {
+    context.warnings.push(...await collectDelivery(db, collected.repository.key, slug, gh.pullRequests, context.github, since));
+  }
   context.log(`  ${gh.pullRequests.length} pull requests, ${gh.reviews.length} reviews from ${slug}`);
 
   return {
@@ -257,6 +280,7 @@ async function syncLinear(
   context: {
     readonly syncRunId: number;
     readonly skipLinear: boolean | undefined;
+    readonly history: boolean;
     readonly log: (line: string) => void;
     readonly warnings: string[];
   },
@@ -279,6 +303,12 @@ async function syncLinear(
     transaction(db, () => {
       upsertLinearIssues(db, collected.issues);
     });
+    if (context.history) {
+      const failures = await collectLinearHistory(db, collected.issues, apiKey);
+      if (failures > 0) context.warnings.push(`Linear transition history could not be read for ${failures} assigned issues.`);
+    }
+    storeEvidence(db, [], [{ source: "linear", kind: "linearDone", repository: null, from: null,
+      through: Date.now(), status: "partial" }]);
     context.log(`  ${collected.issues.length} Linear issues assigned to you`);
     return { issues: collected.issues.length, error: null, status: "synced" };
   } catch (error) {

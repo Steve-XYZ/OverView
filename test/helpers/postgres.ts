@@ -4,7 +4,7 @@ import { createSqlStore, type Sql } from "../../src/hosted/neonStore.ts";
 
 const exec = promisify(execFile);
 type Row = Record<string, unknown>;
-const JSON_COLUMNS = new Set(["collector", "snapshot", "author_emails", "via"]);
+const JSON_COLUMNS = new Set(["collector", "snapshot", "author_emails", "via", "record", "intelligence"]);
 
 interface Statement extends PromiseLike<Row[]> {
   readonly text: string;

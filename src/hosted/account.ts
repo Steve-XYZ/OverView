@@ -141,3 +141,15 @@ function byId(id: string): HTMLElement {
   if (element === null) throw new Error(`Missing #${id} in the account page.`);
   return element;
 }
+
+
+byId("delete-account").addEventListener("click", () => {
+  if (!window.confirm("Delete this hosted account and its published data? This cannot be undone.")) return;
+  void (async () => {
+    try {
+      const response = await fetch("/api/account", { method: "DELETE", headers: { "x-overview-confirm": "delete-account" } });
+      if (!response.ok) throw new Error("The hosted account could not be deleted.");
+      location.assign("/login");
+    } catch (error) { showError(describe(error)); }
+  })();
+});
