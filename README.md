@@ -1,13 +1,10 @@
-# Overview
+# OverView
 
-A local-first dashboard that answers one question accurately: **what did I ship in the
-last 7, 30 or 90 days?**
+OverView brings Git, GitHub, Linear, CI, codebase analysis, and local coding-agent telemetry into an engineering workspace. Browse delivery, project activity, agent execution, and source coverage, then open the evidence behind a metric or export a report.
 
-It reads your local git checkouts and the GitHub CLI you have already authenticated,
-stores the result in a SQLite file on your machine, and serves one page on the
-loopback interface. An optional hosted mirror can receive redacted normalized
-records of that activity and compute any window from them; collection and company
-credentials stay local.
+SQLite is the primary store. A private GitHub-authenticated mirror can receive redacted evidence in Neon and uses the same metric implementation. The previous dashboard remains available at `/classic` and the existing `/api/summary` and CLI text report still work.
+
+[Workspace guide](docs/workspace.md) · [Architecture and metric catalog](docs/intelligence-architecture.md) · [Verification and screenshots](docs/verification.md)
 
 ## Requirements
 
@@ -17,8 +14,7 @@ credentials stay local.
 - `gh`, authenticated (`gh auth login`) — optional; without it you get commits only
 - `LINEAR_API_KEY` in the environment — optional; without it you get no Linear issues
 
-The local collector path has no runtime package dependency. The hosted functions use
-only the Neon serverless driver and Vercel's middleware helpers.
+The collector uses Node SQLite and local provider storage. The browser bundles Apache ECharts, and the hosted functions use the Neon serverless driver.
 
 ## Quick start
 
@@ -28,7 +24,7 @@ pnpm build
 
 node dist/cli.js init --repo ~/src/one-repo --repo ~/src/another
 node dist/cli.js sync
-node dist/cli.js report --days 30
+node dist/cli.js report --type weekly
 node dist/cli.js serve            # http://127.0.0.1:4317
 ```
 
@@ -517,7 +513,7 @@ That is what makes the likely next steps additive rather than a rewrite:
 There is no plugin system, queue, metric registry, tenancy, cloud collector, GitHub
 App, or Linear OAuth flow.
 
-## Known limits
+## Classic dashboard and original ledger limits
 
 - **Reviews and pull requests only come from configured repositories.** A review you
   gave on a repository you have not added is invisible.

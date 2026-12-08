@@ -158,4 +158,39 @@ CREATE INDEX linear_issue_completed_idx ON linear_issue (completed_at_ms);
 CREATE INDEX linear_issue_identifier_idx ON linear_issue (identifier);
 `,
   },
+  {
+    name: "0003_intelligence_evidence",
+    sql: `
+CREATE TABLE intelligence_event (
+  source TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  repository TEXT,
+  at INTEGER NOT NULL,
+  record TEXT NOT NULL CHECK (json_valid(record)),
+  PRIMARY KEY (source, kind, id)
+);
+CREATE INDEX intelligence_event_time_idx ON intelligence_event (at);
+CREATE INDEX intelligence_event_scope_idx ON intelligence_event (kind, repository, at DESC);
+CREATE TABLE intelligence_coverage (
+  source TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  repository TEXT NOT NULL,
+  record TEXT NOT NULL CHECK (json_valid(record)),
+  PRIMARY KEY (source, kind, repository)
+);
+CREATE TABLE intelligence_cursor (
+  source TEXT NOT NULL,
+  file TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  fingerprint TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (json_valid(state)),
+  PRIMARY KEY (source, file)
+);
+`,
+  },
+  {
+    name: "0004_intelligence_snapshot_lookup",
+    sql: `CREATE INDEX intelligence_event_snapshot_idx ON intelligence_event (kind, repository, source, at DESC);`,
+  },
 ];

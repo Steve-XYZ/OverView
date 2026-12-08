@@ -1,13 +1,14 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { LedgerFacts } from "../src/domain/facts.ts";
-import { currentTimeZone, localDayKey } from "../src/domain/time.ts";
+import { currentTimeZone, localDayKey, MS_PER_DAY } from "../src/domain/time.ts";
 import { createSessionCookie } from "../src/hosted/auth.ts";
-import { handleSummary } from "../src/hosted/routes.ts";
+import { handleDeleteAccount, handleIntelligence, handleSummary } from "../src/hosted/routes.ts";
 import type { HostedUser } from "../src/hosted/store.ts";
 import { summarizeWithTrend, type ActivitySummary } from "../src/metrics/summary.ts";
 import { createWindow, historyRange } from "../src/metrics/window.ts";
 import { buildLedgerPublication, redactFacts, type LedgerPublication } from "../src/publish/publish.ts";
+import { storeEvidence } from "../src/store/intelligence.ts";
 import { collectFacts } from "../src/store/facts.ts";
 import { LEDGER_CONFIG, NOW, SECRETS, seedLedgerDatabase } from "./helpers/ledgerFixture.ts";
 import { cookieHeader } from "./helpers/hostedStore.ts";
@@ -87,6 +88,88 @@ describe("production SQL on PostgreSQL", { skip: url === undefined, timeout: 120
     assert.equal(await store.getLedgerHead(grace.id), null);
     assert.equal(await store.getSnapshot(grace.id), null);
     assert.ok(Object.values(await records(grace.id)).every((value) => value.length === 0));
+  });
+
+  it("reconciles private extension evidence and deletes it with the owning collector or account", async () => {
+    const token = await store.createToken(ada.id, "Workspace", "extension-test", "ovp_");
+    const seeded = seedLedgerDatabase();
+    let extended: LedgerPublication;
+    try {
+      storeEvidence(seeded.db, [{
+        source: "codex", kind: "session", id: "s1", repository: null, at: NOW - 3_600_000,
+        label: "private", url: null, numbers: { finishedAt: NOW - 300 }, text: { harness: "codex" },
+      }, {
+        source: "codex", kind: "turn", id: "t1", repository: null, at: NOW - 5_000,
+        label: "private", url: null, numbers: { input: 199, estimatedUsd: 0.012 }, text: { session: "s1", model: "gpt-5" },
+      }]);
+      extended = buildLedgerPublication(seeded.db, { ...LEDGER_CONFIG, intelligence: { publish: ["agents"] } }, NOW);
+    } finally { seeded.db.close(); }
+    await store.putLedger(ada.id, token.id, extended, true);
+    assert.equal((await store.readIntelligence!(ada.id, extended.coverage)).events.length, 2);
+    assert.equal((await store.readIntelligence!(grace.id, extended.coverage)).events.length, 0);
+    const cookie = cookieHeader(await createSessionCookie(ada.id, secret, NOW));
+    const address = "https://overview.example";
+    const response = await handleIntelligence(new Request(`${address}/api/intelligence?metric=input`, {
+      headers: { cookie },
+    }), { store, sessionSecret: secret, now: NOW });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.values.input.value, 199);
+    assert.equal(data.values.actualUsd.value, null);
+    assert.ok(!JSON.stringify(data).includes("private"));
+    await store.deleteToken(ada.id, token.id);
+    assert.equal((await store.readIntelligence!(ada.id, extended.coverage)).events.length, 0);
+    await assert.rejects(store.putLedger(ada.id, token.id, extended, true), /division by zero/);
+    const fresh = await store.createToken(ada.id, "Workspace", "delete-extension", "ovp_");
+    await store.putLedger(ada.id, fresh.id, extended, true);
+    const deps = { store, sessionSecret: secret, now: NOW };
+    const deleteRequest = (origin: string) => new Request(`${address}/api/account`, {
+      method: "DELETE", headers: { origin, cookie, "x-overview-confirm": "delete-account" },
+    });
+    assert.equal((await handleDeleteAccount(deleteRequest("https://elsewhere.example"), deps)).status, 403);
+    assert.equal((await handleDeleteAccount(deleteRequest(address), deps)).status, 204);
+    assert.equal(await store.findUser(ada.id), null);
+    assert.equal((await store.readIntelligence!(ada.id, extended.coverage)).events.length, 0);
+    assert.equal((await store.findUser(grace.id))?.id, grace.id);
+  });
+
+  it("finds a T3 turn's older native session from another collector of the same account", async () => {
+    const native = changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "codex", kind: "session", id: "opaque-native", repository: null, at: NOW - 100 * MS_PER_DAY,
+      label: "session", url: null, text: { harness: "codex" }, numbers: { finishedAt: NOW - 99 * MS_PER_DAY },
+    }] } });
+    const fallback = changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "t3", kind: "turn", id: "opaque-fallback", repository: null, at: NOW - 1000,
+      label: "turn", url: null, text: { session: "opaque-wrapper", nativeSession: "opaque-native" }, numbers: { input: 35 },
+    }] } });
+    await store.putLedger(ada.id, "native", native);
+    await store.putLedger(ada.id, "wrapper", fallback);
+    await store.putLedger(grace.id, "wrapper", fallback);
+    const range = { ...publication.coverage, fromMs: NOW - 7 * MS_PER_DAY };
+    assert.deepEqual((await store.readIntelligence!(ada.id, range)).events.map((event) => event.id).sort(), ["opaque-fallback", "opaque-native"]);
+    assert.deepEqual((await store.readIntelligence!(grace.id, range)).events.map((event) => event.id), ["opaque-fallback"]);
+
+    const adaCookie = cookieHeader(await createSessionCookie(ada.id, secret, NOW));
+    const headOnly = await handleIntelligence(new Request("https://overview.example/api/intelligence?metric=input", {
+      headers: { cookie: adaCookie },
+    }), { store, sessionSecret: secret, now: NOW });
+    assert.equal(headOnly.status, 200);
+    assert.equal((await headOnly.json()).evidence.rows[0]?.source, "t3");
+
+    await store.putLedger(ada.id, "native-turns", changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "codex", kind: "turn", id: "opaque-native-turn", repository: null, at: NOW - 1000,
+      label: "turn", url: null, text: { session: "opaque-native" }, numbers: { input: 35 },
+    }] } }));
+    for (const [user, source] of [[ada, "codex"], [grace, "t3"]] as const) {
+      const cookie = cookieHeader(await createSessionCookie(user.id, secret, NOW));
+      const response = await handleIntelligence(new Request("https://overview.example/api/intelligence?metric=input", {
+        headers: { cookie },
+      }), { store, sessionSecret: secret, now: NOW });
+      assert.equal(response.status, 200);
+      const evidence = (await response.json()).evidence;
+      assert.equal(evidence.total, 1);
+      assert.equal(evidence.rows[0]?.source, source);
+    }
   });
 
   it("keeps publication timestamps steady on repeated ledger and snapshot writes", async () => {

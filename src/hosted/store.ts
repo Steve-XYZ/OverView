@@ -1,3 +1,4 @@
+import type { Extension } from "../intelligence/evidence.ts";
 /**
  * What the hosted routes are allowed to ask of storage.
  *
@@ -110,7 +111,7 @@ export function mergeCollectors(collectors: readonly CollectorFacts[]): Collecto
 }
 
 /** The records of a ledger, which are read a range at a time. */
-export type LedgerRecords = Omit<LedgerFacts, "collector">;
+export type LedgerRecords = Omit<LedgerFacts, "collector" | "intelligence">;
 
 /**
  * A range to read, in both units the ledger indexes on: milliseconds for the
@@ -133,7 +134,7 @@ export interface HostedStore {
   deleteToken(userId: string, tokenId: string): Promise<boolean>;
   /** Resolves a presented collector token to the account and credential that own it. */
   findCollectorByTokenHash(hash: string): Promise<CollectorPrincipal | null>;
-  putSnapshot(userId: string, publication: PublicationEnvelope): Promise<PublishOutcome>;
+  putSnapshot(userId: string, publication: PublicationEnvelope, activeCollector?: string): Promise<PublishOutcome>;
   getSnapshot(userId: string): Promise<StoredSnapshot | null>;
   /**
    * Stores the facts and the snapshots that came with them, or neither.
@@ -150,9 +151,12 @@ export interface HostedStore {
     userId: string,
     collectorId: string,
     publication: LedgerPublication,
+    requireActiveCredential?: boolean,
   ): Promise<PublishOutcome>;
   /** Null when no collector on the account has published a ledger. */
   getLedgerHead(userId: string): Promise<StoredLedgerHead | null>;
+  readIntelligence?(userId: string, range: LedgerRange): Promise<Extension>;
+  deleteAccount?(userId: string): Promise<void>;
   /** Facts are account-wide: a read merges every collector's records. */
   readLedgerRecords(userId: string, range: LedgerRange): Promise<LedgerRecords>;
 }

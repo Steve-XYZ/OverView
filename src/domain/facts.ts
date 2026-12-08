@@ -20,6 +20,7 @@
  */
 
 import type { CommitLinkEvidence, PullRequestLinkEvidence } from "./linear.ts";
+import type { Extension } from "../intelligence/evidence.ts";
 import type { PullRequestState } from "./types.ts";
 
 /** How the last sync left the Linear slice. `unknown` covers pre-Linear runs. */
@@ -222,6 +223,7 @@ export interface CollectorFacts {
  * collector never computed produces the same numbers as a local one.
  */
 export interface LedgerFacts {
+  readonly intelligence?: Extension;
   readonly collector: CollectorFacts;
   readonly repositories: readonly RepositoryFact[];
   readonly repositoryDays: readonly RepositoryDayFact[];

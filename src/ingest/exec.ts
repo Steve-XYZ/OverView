@@ -1,6 +1,8 @@
 /** Thin wrapper over child processes. The only place ingestion shells out. */
 
 import { spawn } from "node:child_process";
+import { accessSync, closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 
 export interface RunOptions {
   readonly cwd?: string;
@@ -35,9 +37,16 @@ export async function run(
   options: RunOptions = {},
 ): Promise<RunResult> {
   return await new Promise<RunResult>((resolve, reject) => {
-    const child = spawn(command, [...args], {
+    const originalEnv = options.env ?? process.env;
+    const workingDirectory = options.cwd ?? process.cwd();
+    const directories = executableDirectories(originalEnv, workingDirectory, options.cwd !== undefined);
+    const env = Object.fromEntries(Object.entries(originalEnv).filter(([key]) => key.toUpperCase() !== "PATH"));
+    env.PATH = directories.join(delimiter);
+    const executable = resolveExecutable(command, env, workingDirectory, options.cwd !== undefined);
+    const child = spawn(spawnPath(executable), [...args], {
+      argv0: executable.invocation,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-      env: options.env ?? process.env,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -66,6 +75,59 @@ export async function run(
 
     if (options.stdin !== undefined) child.stdin.end(options.stdin);
     else child.stdin.end();
+  });
+}
+
+function spawnPath(executable: ReturnType<typeof resolveExecutable>): string {
+  if (process.platform === "win32" || executable.path === executable.invocation) return executable.path;
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(executable.path, "r");
+    const magic = Buffer.alloc(2);
+    if (readSync(descriptor, magic, 0, magic.length, 0) === 2 && magic.toString() === "#!" &&
+        realpathSync(executable.invocation) === executable.path) return executable.invocation;
+  } catch { /* Fall back to the checked executable when its header or alias cannot be read. */ }
+  finally { if (descriptor !== undefined) closeSync(descriptor); }
+  return executable.path;
+}
+
+/** Validate the resolved file and keep the invocation path for multicall binaries. */
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories = true): {
+  path: string; invocation: string;
+} {
+  if (isAbsolute(command)) return { path: command, invocation: command };
+  const suffixes = process.platform === "win32" ? [".exe", ".com", ""] : [""];
+  const checkout = realpathSync(cwd);
+  for (const folder of executableDirectories(env, cwd, excludeSubdirectories)) {
+    for (const suffix of suffixes) {
+      try {
+        const invocation = join(folder, command + suffix);
+        const candidate = realpathSync(invocation);
+        const inside = relative(checkout, candidate);
+        const outside = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+        if (excludeSubdirectories ? !outside : !outside && !inside.includes(sep)) continue;
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return { path: candidate, invocation };
+      } catch { /* This PATH entry has no runnable command of this name. */ }
+    }
+  }
+  throw Object.assign(new Error(`${command} was not found on an absolute PATH outside the working directory.`), { code: "ENOENT" });
+}
+
+function executableDirectories(env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories: boolean): string[] {
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  const checkout = realpathSync(cwd);
+  return path.split(delimiter).flatMap((folder) => {
+    if (!isAbsolute(folder)) return [];
+    try {
+      const directory = realpathSync(folder);
+      const inside = relative(checkout, directory);
+      const outside = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+      return directory === checkout || (excludeSubdirectories && !outside) ? [] : [directory];
+    } catch {
+      return [];
+    }
   });
 }
 

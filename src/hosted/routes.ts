@@ -1,3 +1,4 @@
+import { analyticsQuery, buildAnalytics } from "../intelligence/analytics.ts";
 /**
  * Hosted request handling. The `api/` files are wiring; the decisions live here so
  * they can be exercised against any `HostedStore`, including a fake.
@@ -24,11 +25,13 @@ import {
 import { authorizeUrl, exchangeCodeForIdentity, type FetchLike } from "./github.ts";
 import type { HostedStore, HostedUser } from "./store.ts";
 import {
+  decodePublicationBody,
   isLedgerPublication,
   isPublicationEnvelope,
   MAX_PUBLICATION_BYTES,
   type WindowKey,
 } from "../publish/publish.ts";
+import { GITHUB_CALLBACK_PATH } from "./deployment.ts";
 import { localDayKey } from "../domain/time.ts";
 import { summarizeWithTrend } from "../metrics/summary.ts";
 import {
@@ -52,6 +55,7 @@ export interface SessionDeps {
 export interface OauthDeps extends SessionDeps {
   readonly clientId: string;
   readonly clientSecret: string;
+  readonly callbackUrl?: string;
   readonly allowedLogins?: string | undefined;
   readonly fetchImpl?: FetchLike | undefined;
 }
@@ -60,12 +64,12 @@ export interface PublishDeps {
   readonly store: HostedStore;
 }
 
-export function handleAuthStart(request: Request, clientId: string): Response {
+export function handleAuthStart(request: Request, clientId: string, redirectUri = callbackUrl(request)): Response {
   const state = randomState();
   return new Response(null, {
     status: 303,
     headers: {
-      location: authorizeUrl(clientId, callbackUrl(request), state),
+      location: authorizeUrl(clientId, redirectUri, state),
       "set-cookie": createOauthStateCookie(state),
       "cache-control": "no-store",
     },
@@ -79,9 +83,12 @@ export async function handleAuthCallback(request: Request, deps: OauthDeps): Pro
   const expectedState = readOauthStateCookie(request);
 
   // The state cookie is single-use whatever happens next.
-  if (code === null || state === null || expectedState === null || !safeEqual(state, expectedState)) {
+  if (state === null || expectedState === null || !safeEqual(state, expectedState)) {
     return signInFailure(request, "state");
   }
+
+  if (url.searchParams.get("error") === "access_denied") return signInFailure(request, "cancelled");
+  if (!code) return signInFailure(request, "github");
 
   let identity: { readonly id: number; readonly login: string };
   try {
@@ -90,7 +97,7 @@ export async function handleAuthCallback(request: Request, deps: OauthDeps): Pro
         clientId: deps.clientId,
         clientSecret: deps.clientSecret,
         code,
-        redirectUri: callbackUrl(request),
+        redirectUri: deps.callbackUrl ?? callbackUrl(request),
       },
       deps.fetchImpl ?? fetch,
     );
@@ -116,6 +123,39 @@ export function handleLogout(request: Request): Response {
       "cache-control": "no-store",
     },
   });
+}
+
+export async function handleIntelligence(request: Request, deps: SessionDeps): Promise<Response> {
+  const user = await currentUser(request, deps);
+  if (user === null) return json(401, { error: "Authentication required." });
+  const ledger = await deps.store.getLedgerHead(user.id);
+  if (ledger === null) return json(404, { error: "Publish your first fact ledger from a local collector." });
+  const params = new URL(request.url).searchParams;
+  const now = deps.now ?? Date.now();
+  const query = analyticsQuery(params, now, ledger.collector.timeZone);
+  if (query === null) return json(400, { error: RANGE_ERROR });
+  const fromMs = Math.max(query.readFrom, ledger.historyFromMs);
+  const toMs = query.window.toMs;
+  const range = { fromMs, toMs, fromDay: localDayKey(fromMs, ledger.collector.timeZone), toDay: query.window.endDayKey };
+  const [records, intelligence] = await Promise.all([
+    deps.store.readLedgerRecords(user.id, range),
+    deps.store.readIntelligence?.(user.id, range),
+  ]);
+  return json(200, buildAnalytics({
+    collector: ledger.collector, ...records, ...(intelligence ? { intelligence } : {}),
+  }, query, params, true, ledger.historyFromMs));
+}
+
+export async function handleDeleteAccount(request: Request, deps: SessionDeps): Promise<Response> {
+  const user = await currentUser(request, deps);
+  if (user === null) return json(401, { error: "Authentication required." });
+  if (request.headers.get("origin") !== new URL(request.url).origin ||
+      request.headers.get("x-overview-confirm") !== "delete-account") {
+    return json(403, { error: "Account deletion requires confirmation from the account page." });
+  }
+  if (!deps.store.deleteAccount) return json(503, { error: "Account deletion is unavailable." });
+  await deps.store.deleteAccount(user.id);
+  return new Response(null, { status: 204, headers: { "set-cookie": clearSessionCookie(), "cache-control": "no-store" } });
 }
 
 export async function handleSummary(request: Request, deps: SessionDeps): Promise<Response> {
@@ -234,16 +274,16 @@ export async function handlePublish(request: Request, deps: PublishDeps): Promis
   }
   let body: unknown;
   try {
-    body = JSON.parse(raw);
+    body = await decodePublicationBody(raw);
   } catch {
-    return json(400, { error: "Publication must be valid JSON." });
+    return json(400, { error: "Publication must be valid bounded JSON." });
   }
   // Version 2 carries normalized facts and the snapshots derived from them; version 1
   // is snapshots alone, and is still accepted so an older collector keeps working.
   if (isLedgerPublication(body)) {
-    return json(200, await deps.store.putLedger(user.id, collector.collectorId, body));
+    return json(200, await deps.store.putLedger(user.id, collector.collectorId, body, true));
   }
-  if (isPublicationEnvelope(body)) return json(200, await deps.store.putSnapshot(user.id, body));
+  if (isPublicationEnvelope(body)) return json(200, await deps.store.putSnapshot(user.id, body, collector.collectorId));
   return json(400, { error: "Publication does not match schema version 1 or 2." });
 }
 
@@ -276,10 +316,10 @@ async function requestedTokenName(request: Request): Promise<string | null> {
 }
 
 function callbackUrl(request: Request): string {
-  return new URL("/api/auth/github/callback", request.url).toString();
+  return new URL(GITHUB_CALLBACK_PATH, request.url).toString();
 }
 
-function signInFailure(request: Request, reason: string): Response {
+export function signInFailure(request: Request, reason: string): Response {
   return new Response(null, {
     status: 303,
     headers: {

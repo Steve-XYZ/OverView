@@ -4,7 +4,7 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "type": "module",
-  "description": "Local-first personal engineering activity dashboard",
+  "description": "Local-first engineering intelligence for developers and AI agents",
   "bin": {
     "overview": "./dist/cli.js"
   },
@@ -12,8 +12,8 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.js",
-    "build:hosted": "tsc -p tsconfig.hosted.json && tsc -p tsconfig.json && node scripts/copy-assets.js && node scripts/copy-hosted-assets.js",
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.js && node scripts/bundle-workspace.js",
+    "build:hosted": "tsc -p tsconfig.hosted.json && tsc -p tsconfig.json && node scripts/copy-assets.js && node scripts/bundle-workspace.js && node scripts/copy-hosted-assets.js",
     "typecheck": "tsc -p tsconfig.test.json",
     "watch": "tsc -p tsconfig.json --watch",
     "test": "node --test \"test/**/*.test.ts\"",
@@ -23,14 +23,19 @@
     "serve": "node src/cli.ts serve",
     "report": "node src/cli.ts report",
     "check": "tsc -p tsconfig.test.json && tsc -p tsconfig.hosted.json && node --test \"test/**/*.test.ts\"",
-    "typecheck:hosted": "tsc -p tsconfig.hosted.json"
+    "typecheck:hosted": "tsc -p tsconfig.hosted.json",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.2",
-    "@vercel/functions": "^3.1.3"
+    "@vercel/functions": "^3.9.5",
+    "echarts": "^6.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^24.3.0",
+    "esbuild": "^0.28.2",
     "typescript": "7.0.2"
   }
 }

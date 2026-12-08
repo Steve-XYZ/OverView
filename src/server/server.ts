@@ -1,3 +1,7 @@
+import { askLocalModel } from "../intelligence/interpret.ts";
+import { analyticsQuery, buildAnalytics } from "../intelligence/analytics.ts";
+import { collectFacts } from "../store/facts.ts";
+import { readExtension } from "../store/intelligence.ts";
 /**
  * The local dashboard server.
  *
@@ -7,10 +11,11 @@
  * of `buildSummary`, not rewriting it.
  */
 
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OverviewConfig } from "../config/config.ts";
 import type { Db } from "../store/db.ts";
@@ -47,8 +52,8 @@ export interface RunningServer {
  * browser can reach through an import has to be reachable over HTTP too. The page
  * itself lives at `dist/web/index.html` and is served at `/`.
  */
-export const INDEX_PATH = "web/index.html";
-const ENTRY_PATH = "web/app.js";
+export const INDEX_PATH = "web/workspace/index.html";
+const ENTRY_PATH = "web/workspace/workspace.js";
 
 export function resolveWebRoot(): string | null {
   const here = fileURLToPath(new URL(".", import.meta.url));
@@ -74,10 +79,35 @@ export async function startServer(
   const port = options.port ?? config.server.port;
   const host = options.host ?? config.server.host;
   const webRoot = resolveWebRoot();
+  const loopback = ["127.0.0.1", "::1", "localhost"].includes(host);
+  const accessToken = process.env.OVERVIEW_LOCAL_ACCESS_TOKEN;
+  if (!loopback && (!accessToken || accessToken.length < 24)) {
+    throw new Error("Non-loopback binding requires OVERVIEW_LOCAL_ACCESS_TOKEN with at least 24 characters.");
+  }
 
   const server = createServer((request, response) => {
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+    response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    const site = request.headers["sec-fetch-site"];
+    if (loopback && !/^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(request.headers.host ?? "") ||
+      (site !== undefined && !["same-origin", "none"].includes(site))) {
+      sendJson(response, 403, { error: "Request origin is outside this workspace." });
+      return;
+    }
+    if (!loopback) {
+      const expected = Buffer.from("Basic " + Buffer.from(`overview:${accessToken}`).toString("base64"));
+      const sent = Buffer.from(request.headers.authorization ?? "");
+      if (sent.length !== expected.length || !timingSafeEqual(sent, expected)) {
+        response.setHeader("WWW-Authenticate", 'Basic realm="OverView"');
+        sendJson(response, 401, { error: "This workspace requires an access token." });
+        return;
+      }
+    }
     handle(request, response, db, config, webRoot).catch((error: unknown) => {
-      sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) });
+      console.error("Local workspace request failed", error);
+      sendJson(response, 500, { error: "The local workspace could not process this request." });
     });
   });
 
@@ -93,7 +123,7 @@ export async function startServer(
   const boundPort = typeof address === "object" && address !== null ? address.port : port;
 
   return {
-    url: `http://${host}:${boundPort}/`,
+    url: `http://${host.includes(":") ? `[${host}]` : host}:${boundPort}/`,
     port: boundPort,
     close: () => new Promise<void>((done) => server.close(() => done())),
   };
@@ -106,15 +136,64 @@ async function handle(
   config: OverviewConfig,
   webRoot: string | null,
 ): Promise<void> {
-  if (request.method !== "GET" && request.method !== "HEAD") {
+  const url = new URL(request.url ?? "/", "http://localhost");
+  const interpret = request.method === "POST" && url.pathname === "/api/interpret";
+  if (request.method !== "GET" && request.method !== "HEAD" && !interpret) {
     sendJson(response, 405, { error: "Only GET is supported." });
     return;
   }
 
-  const url = new URL(request.url ?? "/", "http://localhost");
-
   if (url.pathname === "/api/health") {
     sendJson(response, 200, { ok: true, webAssets: webRoot !== null });
+    return;
+  }
+
+  if (url.pathname === "/api/intelligence" || interpret) {
+    const query = analyticsQuery(url.searchParams, Date.now(), currentTimeZone());
+    if (query === null) {
+      sendJson(response, 400, { error: RANGE_ERROR });
+      return;
+    }
+    const range = { fromMs: query.readFrom, toMs: query.window.toMs };
+    const facts = collectFacts(db, range, config.identity, query.window.timeZone);
+    const intelligence = readExtension(db, range.fromMs, range.toMs, config.intelligence?.projects);
+    const analytics = buildAnalytics({ ...facts, intelligence }, query, url.searchParams);
+    if (interpret) {
+      const host = request.headers.host;
+      if (host === undefined || request.headers.origin !== `http://${host}` ||
+        !request.headers["content-type"]?.startsWith("application/json")) {
+        sendJson(response, 403, { error: "Analysis requests must come from the local workspace." });
+        return;
+      }
+      if (!config.intelligence?.localModel) {
+        sendJson(response, 404, { error: "Configure intelligence.localModel to enable local analysis." });
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of request as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (size > 2048) {
+          sendJson(response, 413, { error: "The question is too large." });
+          return;
+        }
+        chunks.push(chunk);
+      }
+      let question: unknown;
+      try { question = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { question?: unknown }).question; }
+      catch { /* Invalid JSON is handled by the validation below. */ }
+      if (typeof question !== "string" || !question.trim() || question.length > 300) {
+        sendJson(response, 400, { error: "Enter a question of 1 to 300 characters." });
+        return;
+      }
+      try {
+        sendJson(response, 200, { answer: await askLocalModel(config.intelligence.localModel, question, analytics) });
+      } catch (error) {
+        sendJson(response, 502, { error: error instanceof Error ? error.message : "Ollama is unavailable on this machine." });
+      }
+      return;
+    }
+    sendJson(response, 200, { ...analytics, localAnalysis: config.intelligence?.localModel !== undefined });
     return;
   }
 
@@ -151,11 +230,15 @@ async function sendStatic(
   webRoot: string,
   pathname: string,
 ): Promise<void> {
-  const relative = pathname === "/" ? INDEX_PATH : normalize(pathname).replace(/^(\.\.[/\\])+/, "");
+  const relative = pathname === "/" ? INDEX_PATH : pathname === "/classic" ? "web/index.html" : normalize(pathname).replace(/^(\.\.[/\\])+/, "");
+  if (!/^(?:\/?web\/(?:assets\/[^/]+|workspace\/(?:index\.html|workspace\.(?:js|css))|index\.html|app\.js|styles\.css)|\/?report\/text\.js|\/?domain\/time\.js|\/?icon\.svg)$/.test(relative)) {
+    sendText(response, 404, "Not found");
+    return;
+  }
   const filePath = resolve(webRoot, `.${relative.startsWith("/") ? relative : `/${relative}`}`);
 
   // Refuse anything that resolved outside the asset directory.
-  if (!filePath.startsWith(resolve(webRoot))) {
+  if (!filePath.startsWith(`${resolve(webRoot)}${sep}`)) {
     sendText(response, 403, "Forbidden");
     return;
   }

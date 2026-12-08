@@ -1,25 +1,60 @@
 <!doctype html>
 <html lang="en" data-theme="dark">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Overview — sign in</title>
-    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/web/styles.css" />
-  </head>
-  <body class="viz-root auth-layout">
-    <main class="card auth-card">
-      <a class="brand" href="/"><img src="/icon.svg" alt="" width="40" height="40" />overview<span class="brand-dot">.</span></a>
-      <p class="eyebrow">Your work, in view</p>
-      <h1>Welcome back.</h1>
-      <p id="error" class="error" role="alert" hidden></p>
-      <p>Sign in to see the dashboard your local collector publishes. Each account sees only its own data.</p>
-      <a class="sign-in" href="/api/auth/github/start"><span class="icon icon-github" aria-hidden="true"></span>Continue with GitHub<span class="icon icon-arrow-up-right" aria-hidden="true"></span></a>
-      <p class="note">
-        GitHub is used only to identify you. Overview asks for no repository access, and
-        never receives your source code, Git credentials or Linear key.
-      </p>
-    </main>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <title>Sign in · OverView</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/web/workspace/workspace.css">
+    <link rel="stylesheet" href="/entry.css">
     <script type="module" src="/login.js"></script>
+  </head>
+  <body class="entry">
+    <header class="entry-header">
+      <a class="entry-brand" href="/" aria-label="OverView home">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>OverView</span>
+      </a>
+      <a class="entry-source" href="https://github.com/Steve-XYZ/OverView">GitHub repository<span class="entry-icon arrow" aria-hidden="true"></span></a>
+    </header>
+    <main class="entry-main">
+      <section class="entry-copy" aria-labelledby="title">
+        <p class="entry-eyebrow"><span aria-hidden="true"></span>Private workspace</p>
+        <h1 id="title">Sign in to<br class="entry-break"> OverView.</h1>
+        <p class="entry-description">See the engineering activity, delivery metrics, and agent sessions published by your collectors.</p>
+        <p id="error" class="entry-error" role="alert" hidden></p>
+        <div class="entry-actions">
+          <a id="sign-in" class="entry-button primary" href="/api/auth/github/start">
+            <span class="entry-icon github" aria-hidden="true"></span>
+            Continue with GitHub
+            <span class="entry-icon arrow" aria-hidden="true"></span>
+          </a>
+          <a id="open-preview" class="entry-button" href="/preview" hidden>
+            Explore the public preview
+            <span class="entry-icon arrow" aria-hidden="true"></span>
+          </a>
+        </div>
+        <p id="entry-note" class="entry-note">GitHub verifies your identity. Collector tokens control which machines can publish to your workspace.</p>
+      </section>
+      <figure class="entry-diagram">
+        <figcaption>How your data reaches OverView</figcaption>
+        <ol class="entry-flow">
+          <li>
+            <span class="flow-mark local-mark" aria-hidden="true"></span>
+            <div><strong>Local collectors</strong><p>Git, project activity, and coding sessions</p></div>
+          </li>
+          <li>
+            <span class="flow-mark ledger-mark" aria-hidden="true"></span>
+            <div><strong>Evidence ledger</strong><p>Normalized records stored in SQLite</p></div>
+          </li>
+          <li>
+            <span class="flow-mark hosted-mark" aria-hidden="true"></span>
+            <div><strong>Hosted workspace</strong><p>Only the evidence you choose to publish</p></div>
+          </li>
+        </ol>
+      </figure>
+    </main>
+    <footer class="entry-footer"><span>Local-first engineering intelligence</span><span>Collector access is managed per account</span></footer>
   </body>
 </html>

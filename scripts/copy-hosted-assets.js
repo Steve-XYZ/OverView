@@ -11,6 +11,7 @@ const files = [
   ["dist/report/text.js", "public/report/text.js"],
   ["dist/domain/time.js", "public/domain/time.js"],
   ["src/hosted/login.html", "public/login.html"],
+  ["src/hosted/entry.css", "public/entry.css"],
   ["dist/hosted/login.js", "public/login.js"],
   ["src/hosted/account.html", "public/account.html"],
   ["src/web/icon.svg", "public/icon.svg"],
@@ -25,5 +26,7 @@ for (const [source, target] of files) {
 }
 
 await cp(resolve(root, "src/web/assets"), resolve(root, "public/web/assets"), { recursive: true });
+
+await cp(resolve(root, "dist/web/workspace"), resolve(root, "public/web/workspace"), { recursive: true });
 
 console.log("copied hosted dashboard assets to public");

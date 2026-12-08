@@ -1,3 +1,4 @@
+import { emptyExtension, type Coverage, type Evidence, type Extension, type Project } from "../intelligence/evidence.ts";
 /**
  * The Neon-backed `HostedStore`. Schema is created on first use, as before, so a
  * fresh deployment needs no migration step.
@@ -154,17 +155,13 @@ export function createSqlStore(connect: () => Sql): HostedStore {
      */
     async deleteToken(userId: string, tokenId: string): Promise<boolean> {
       const sql = await ready();
-      const rows = await sql`
-        WITH removed AS (
-          DELETE FROM overview_collector_token
-          WHERE id = ${tokenId} AND user_id = ${userId}
-          RETURNING id
-        ), retired AS (
-          DELETE FROM overview_ledger_publication
-          WHERE user_id = ${userId} AND collector_id IN (SELECT id FROM removed)
-        )
-        SELECT id FROM removed
-      ` as unknown as readonly { readonly id: string }[];
+      const [rows] = await sql.transaction([
+        sql`DELETE FROM overview_collector_token WHERE id = ${tokenId} AND user_id = ${userId} RETURNING id`,
+        sql`DELETE FROM overview_ledger_publication p
+          WHERE p.user_id = ${userId} AND p.collector_id = ${tokenId} AND NOT EXISTS (
+            SELECT 1 FROM overview_collector_token t WHERE t.user_id = p.user_id AND t.id = p.collector_id
+          )`,
+      ]) as unknown as readonly [readonly Row[], unknown];
       return rows.length > 0;
     },
 
@@ -184,9 +181,9 @@ export function createSqlStore(connect: () => Sql): HostedStore {
       return { user: toUser(row), collectorId: row.collector_id };
     },
 
-    async putSnapshot(userId: string, publication: PublicationEnvelope): Promise<PublishOutcome> {
+    async putSnapshot(userId: string, publication: PublicationEnvelope, activeCollector?: string): Promise<PublishOutcome> {
       const sql = await ready();
-      const rows = await sql`
+      const write = sql`
         INSERT INTO overview_user_snapshot (
           user_id, schema_version, publication_id, published_at, snapshot
         ) VALUES (
@@ -203,7 +200,11 @@ export function createSqlStore(connect: () => Sql): HostedStore {
           snapshot = EXCLUDED.snapshot
         WHERE overview_user_snapshot.publication_id <> EXCLUDED.publication_id
         RETURNING published_at
-      ` as unknown as readonly { readonly published_at: string | Date }[];
+      `;
+      const rows = (activeCollector === undefined
+        ? await write
+        : (await sql.transaction([lockCollector(sql, userId, activeCollector), write]))[1]) as unknown as
+        readonly { readonly published_at: string | Date }[];
 
       if (rows[0] !== undefined) {
         return { publishedAt: toIso(rows[0].published_at), alreadyCurrent: false };
@@ -244,6 +245,7 @@ export function createSqlStore(connect: () => Sql): HostedStore {
       userId: string,
       collectorId: string,
       publication: LedgerPublication,
+      requireActiveCredential = false,
     ): Promise<PublishOutcome> {
       const sql = await ready();
       const current = await sql`
@@ -257,7 +259,9 @@ export function createSqlStore(connect: () => Sql): HostedStore {
         ? toIso(existing.published_at)
         : new Date().toISOString();
 
-      await sql.transaction(writeLedger(sql, userId, collectorId, publication, publishedAt));
+      const statements = writeLedger(sql, userId, collectorId, publication, publishedAt);
+      if (requireActiveCredential) statements.unshift(lockCollector(sql, userId, collectorId));
+      await sql.transaction(statements);
       return { publishedAt, alreadyCurrent };
     },
 
@@ -277,6 +281,42 @@ export function createSqlStore(connect: () => Sql): HostedStore {
         collector: mergeCollectors(rows.map((row) => row["collector"] as CollectorFacts)),
         historyFromMs: Math.max(...rows.map((row) => Number(row["coverage_from_ms"]))),
       };
+    },
+
+    async deleteAccount(userId: string): Promise<void> {
+      const sql = await ready();
+      await sql`DELETE FROM overview_user WHERE id = ${userId}`;
+    },
+
+    async readIntelligence(userId: string, range: LedgerRange): Promise<Extension> {
+      const sql = await ready();
+      const [metadata, evidence] = await sql.transaction([
+        sql`SELECT intelligence FROM overview_ledger_publication
+          WHERE user_id = ${userId} AND intelligence IS NOT NULL ORDER BY published_at DESC, collector_id`,
+        sql`SELECT DISTINCT ON (e.source, e.kind, e.id) e.record
+          FROM overview_intelligence_event e
+          JOIN overview_ledger_publication p ON p.user_id = e.user_id AND p.collector_id = e.collector_id
+          WHERE e.user_id = ${userId} AND e.at <= ${range.toMs} AND
+            (e.at >= ${range.fromMs} OR e.kind IN ('pull','issue','size','coverage','dependency','dependencyScan','vulnerability','advisoryScan','edge','deployment','remediation','incident') OR
+              (e.kind = 'session' AND ((e.record->'numbers'->>'finishedAt')::bigint >= ${range.fromMs} OR EXISTS (
+                SELECT 1 FROM overview_intelligence_event v WHERE v.user_id = e.user_id AND v.at BETWEEN ${range.fromMs} AND ${range.toMs}
+                  AND (v.record->'text'->>'session' = e.id OR (v.kind = 'turn' AND v.record->'text'->>'nativeSession' = e.id))
+              ))))
+          ORDER BY e.source, e.kind, e.id, p.published_at DESC, e.collector_id`,
+      ], { isolationLevel: "RepeatableRead", readOnly: true });
+      const coverage: Coverage[] = [];
+      const projects = new Map<string, Project>();
+      for (const row of metadata as Row[]) {
+        const extension = (row["intelligence"] ?? emptyExtension) as Extension;
+        coverage.push(...extension.coverage);
+        for (const project of extension.projects) {
+          const previous = projects.get(project.id);
+          projects.set(project.id, previous ? {
+            ...previous, repositories: [...new Set([...previous.repositories, ...project.repositories])],
+          } : project);
+        }
+      }
+      return { events: (evidence as Row[]).map((row) => row["record"] as Evidence), coverage, projects: [...projects.values()] };
     },
 
     async readLedgerRecords(userId: string, range: LedgerRange): Promise<LedgerRecords> {
@@ -401,6 +441,16 @@ export function createSqlStore(connect: () => Sql): HostedStore {
  * held. An account running two collectors over different repositories therefore has
  * each publication correct the half it knows about and leave the other alone.
  */
+function lockCollector(sql: Sql, userId: string, collectorId: string): ReturnType<Sql> {
+  // A missing credential makes the transaction fail. DELETE waits on the key lock,
+  // so revocation can remove the publication after any already-authorized write.
+  return sql`SELECT 1 / COUNT(*) FROM (
+    SELECT id FROM overview_collector_token
+    WHERE user_id = ${userId} AND id = ${collectorId}
+    FOR KEY SHARE
+  ) active_collector`;
+}
+
 function writeLedger(
   sql: Sql,
   userId: string,
@@ -416,12 +466,13 @@ function writeLedger(
     sql`
       INSERT INTO overview_ledger_publication (
         user_id, collector_id, schema_version, publication_id, generated_at, published_at,
-        coverage_from_ms, coverage_to_ms, coverage_from_day, coverage_to_day, collector
+        coverage_from_ms, coverage_to_ms, coverage_from_day, coverage_to_day, collector, intelligence
       ) VALUES (
         ${userId}, ${collectorId}, ${publication.schemaVersion}, ${id},
         ${publication.generatedAt}, ${publishedAt},
         ${coverage.fromMs}, ${coverage.toMs}, ${coverage.fromDay}, ${coverage.toDay},
-        CAST(${JSON.stringify(facts.collector)} AS jsonb)
+        CAST(${JSON.stringify(facts.collector)} AS jsonb),
+        CAST(${facts.intelligence ? JSON.stringify({ coverage: facts.intelligence.coverage, projects: facts.intelligence.projects }) : null} AS jsonb)
       )
       ON CONFLICT (user_id, collector_id) DO UPDATE SET
         schema_version = EXCLUDED.schema_version,
@@ -432,7 +483,15 @@ function writeLedger(
         coverage_to_ms = EXCLUDED.coverage_to_ms,
         coverage_from_day = EXCLUDED.coverage_from_day,
         coverage_to_day = EXCLUDED.coverage_to_day,
-        collector = EXCLUDED.collector
+        collector = EXCLUDED.collector,
+        intelligence = EXCLUDED.intelligence
+    `,
+    sql`DELETE FROM overview_intelligence_event WHERE user_id = ${userId} AND collector_id = ${collectorId}`,
+    sql`
+      INSERT INTO overview_intelligence_event (user_id, collector_id, source, kind, id, at, record)
+      SELECT ${userId}, ${collectorId}, item->>'source', item->>'kind', item->>'id', (item->>'at')::bigint, item
+      FROM jsonb_array_elements(CAST(${json(facts.intelligence?.events ?? [])} AS jsonb)) item
+      ON CONFLICT (user_id, collector_id, source, kind, id) DO NOTHING
     `,
     // The snapshots travel with the facts so the previous read path stays available.
     sql`
@@ -1007,6 +1066,19 @@ function ensureSchema(sql: Sql): Promise<void> {
           PRIMARY KEY (user_id, collector_id)
         )
       `,
+      sql`ALTER TABLE overview_ledger_publication ADD COLUMN IF NOT EXISTS intelligence jsonb`,
+      sql`CREATE TABLE IF NOT EXISTS overview_intelligence_event (
+        user_id text NOT NULL,
+        collector_id text NOT NULL,
+        source text NOT NULL,
+        kind text NOT NULL,
+        id text NOT NULL,
+        at bigint NOT NULL,
+        record jsonb NOT NULL,
+        PRIMARY KEY (user_id, collector_id, source, kind, id),
+        FOREIGN KEY (user_id, collector_id) REFERENCES overview_ledger_publication(user_id, collector_id) ON DELETE CASCADE
+      )`,
+      sql`CREATE INDEX IF NOT EXISTS overview_intelligence_event_time_idx ON overview_intelligence_event (user_id, at)`,
       sql`
         CREATE TABLE IF NOT EXISTS overview_ledger_repository (
           user_id text NOT NULL REFERENCES overview_user(id) ON DELETE CASCADE,

@@ -1,3 +1,4 @@
+import { isProject, type Project } from "../intelligence/evidence.ts";
 /**
  * Configuration: which repositories to look at, who "I" am, and what counts as noise.
  *
@@ -11,6 +12,8 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { homedir } from "node:os";
 
 export interface RepoConfig {
+  readonly alias?: string;
+  readonly codebase?: boolean;
   /** Absolute path to a local checkout. */
   readonly path: string;
   /** `owner/name`. Auto-detected from the `origin` remote when omitted. */
@@ -21,7 +24,17 @@ export interface RepoConfig {
   readonly hostedDetail?: "detailed" | "redacted";
 }
 
+export interface IntelligenceConfig {
+  readonly localModel?: string;
+  readonly delivery?: boolean;
+  readonly projects?: readonly Project[];
+  readonly agents?: Partial<Readonly<Record<"codex" | "claude" | "opencode" | "t3" | "gemini", string | true>>>;
+  readonly publish?: readonly ("delivery" | "projects" | "agents" | "codebase")[];
+  readonly tariffs?: Readonly<Record<string, { input: number; output: number; cached?: number }>>;
+}
+
 export interface OverviewConfig {
+  readonly intelligence?: IntelligenceConfig;
   readonly identity: {
     readonly githubLogin: string | null;
     readonly gitEmails: readonly string[];
@@ -151,6 +164,9 @@ function validateConfig(raw: unknown, source: string): OverviewConfig {
     validateRepo(entry, `${source}: repositories[${index}]`, source),
   );
 
+  const aliases = repositories.flatMap((repo) => repo.alias === undefined ? [] : [repo.alias]);
+  if (new Set(aliases).size !== aliases.length) throw new ConfigError(`${source}: repository aliases must be unique.`);
+
   const syncRaw = isRecord(raw["sync"]) ? raw["sync"] : {};
   const sinceDays = positiveInt(
     syncRaw["sinceDays"] ?? base.sync.sinceDays,
@@ -162,6 +178,7 @@ function validateConfig(raw: unknown, source: string): OverviewConfig {
   const publishRaw = isRecord(raw["publish"]) ? raw["publish"] : {};
 
   return {
+    ...(raw["intelligence"] === undefined ? {} : { intelligence: validateIntelligence(raw["intelligence"], source) }),
     identity: { githubLogin, gitEmails },
     repositories,
     sync: { sinceDays, fetchBeforeSync },
@@ -191,6 +208,13 @@ function validateRepo(entry: unknown, label: string, source: string): RepoConfig
   if (githubRepo !== null && !/^[^/\s]+\/[^/\s]+$/.test(githubRepo)) {
     throw new ConfigError(`${label}.githubRepo must look like "owner/name", got ${githubRepo}.`);
   }
+  const alias = optionalString(entry["alias"], `${label}.alias`);
+  if (alias !== null && !/^[a-z\d][a-z\d-]{0,79}$/.test(alias)) {
+    throw new ConfigError(`${label}.alias must be a lowercase slug.`);
+  }
+  if (entry["codebase"] !== undefined && typeof entry["codebase"] !== "boolean") {
+    throw new ConfigError(`${label}.codebase must be a boolean.`);
+  }
   const defaultBranch = optionalString(entry["defaultBranch"], `${label}.defaultBranch`);
   const hostedDetail = optionalString(entry["hostedDetail"], `${label}.hostedDetail`);
   if (hostedDetail !== null && hostedDetail !== "detailed" && hostedDetail !== "redacted") {
@@ -198,6 +222,8 @@ function validateRepo(entry: unknown, label: string, source: string): RepoConfig
   }
   return {
     path: resolveFromConfig(source, expandHome(path)),
+    ...(alias === null ? {} : { alias }),
+    ...(entry["codebase"] === true ? { codebase: true } : {}),
     ...(githubRepo === null ? {} : { githubRepo }),
     ...(defaultBranch === null ? {} : { defaultBranch }),
     ...(hostedDetail === null ? {} : { hostedDetail }),
@@ -233,4 +259,43 @@ function positiveInt(value: unknown, label: string): number {
     throw new ConfigError(`${label} must be a positive integer.`);
   }
   return value;
+}
+
+function validateIntelligence(value: unknown, source: string): IntelligenceConfig {
+  if (!isRecord(value)) throw new ConfigError(`${source}: intelligence must be an object.`);
+  const { projects, agents, publish, delivery, tariffs, localModel } = value;
+  if (localModel !== undefined && (typeof localModel !== "string" || !/^[a-zA-Z0-9._:/-]{1,100}$/.test(localModel))) {
+    throw new ConfigError("intelligence.localModel must be a local Ollama model tag.");
+  }
+  if (delivery !== undefined && typeof delivery !== "boolean") throw new ConfigError("intelligence.delivery must be a boolean.");
+  if (projects !== undefined && (!Array.isArray(projects) || !projects.every(isProject) ||
+    new Set(projects.map((project) => project.id)).size !== projects.length)) {
+    throw new ConfigError("intelligence.projects must contain valid projects with unique IDs.");
+  }
+  if (agents !== undefined && (!isRecord(agents) || Object.entries(agents).some(([key, entry]) =>
+    !["codex", "claude", "opencode", "t3", "gemini"].includes(key) || (entry !== true && (typeof entry !== "string" || !entry.trim()))))) {
+    throw new ConfigError("intelligence.agents accepts true or a local path for codex, claude, opencode, t3 and gemini.");
+  }
+  if (publish !== undefined && (!Array.isArray(publish) || publish.some((key) =>
+    !["delivery", "projects", "agents", "codebase"].includes(String(key))))) {
+    throw new ConfigError("intelligence.publish accepts delivery, projects, agents and codebase.");
+  }
+  if (tariffs !== undefined && (!isRecord(tariffs) || Object.values(tariffs).some((rate) =>
+    !isRecord(rate) || [rate.input, rate.output, rate.cached ?? 0].some(
+      (amount) => typeof amount !== "number" || !Number.isFinite(amount) || amount < 0)))) {
+    throw new ConfigError("intelligence.tariffs must contain nonnegative input and output USD per million tokens.");
+  }
+  return {
+    ...(localModel === undefined ? {} : { localModel }),
+    ...(delivery === undefined ? {} : { delivery }),
+    ...(projects === undefined ? {} : { projects: (projects as Project[]).map((project) => ({
+      ...project,
+      repositories: project.repositories.map((key) => key.startsWith("path:")
+        ? `path:${resolveFromConfig(source, expandHome(key.slice(5)))}` : key.toLowerCase()),
+    })) }),
+    ...(agents === undefined ? {} : { agents: Object.fromEntries(Object.entries(agents).map(([key, entry]) =>
+      [key, entry === true ? true : resolveFromConfig(source, expandHome(String(entry)))])) }),
+    ...(publish === undefined ? {} : { publish: publish as NonNullable<IntelligenceConfig["publish"]> }),
+    ...(tariffs === undefined ? {} : { tariffs: tariffs as NonNullable<IntelligenceConfig["tariffs"]> }),
+  };
 }

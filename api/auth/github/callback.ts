@@ -1,23 +1,21 @@
-import {
-  ALLOWED_LOGINS_ENV,
-  GITHUB_CLIENT_ID_ENV,
-  GITHUB_CLIENT_SECRET_ENV,
-  requiredSecret,
-  SESSION_SECRET_ENV,
-} from "../../../src/hosted/auth.ts";
+import { ALLOWED_LOGINS_ENV } from "../../../src/hosted/auth.ts";
+import { signInConfiguration } from "../../../src/hosted/deployment.ts";
 import { neonStore } from "../../../src/hosted/neonStore.ts";
-import { handleAuthCallback } from "../../../src/hosted/routes.ts";
+import { handleAuthCallback, signInFailure } from "../../../src/hosted/routes.ts";
 
 export async function GET(request: Request): Promise<Response> {
+  const configuration = signInConfiguration(request);
+  if (!configuration.ok) return signInFailure(request, configuration.reason);
   try {
     return await handleAuthCallback(request, {
       store: neonStore(),
-      sessionSecret: requiredSecret(SESSION_SECRET_ENV),
-      clientId: requiredSecret(GITHUB_CLIENT_ID_ENV),
-      clientSecret: requiredSecret(GITHUB_CLIENT_SECRET_ENV),
+      sessionSecret: configuration.sessionSecret,
+      clientId: configuration.clientId,
+      clientSecret: configuration.clientSecret,
+      callbackUrl: configuration.callbackUrl,
       allowedLogins: process.env[ALLOWED_LOGINS_ENV],
     });
   } catch {
-    return Response.redirect(new URL("/login?error=configuration", request.url), 303);
+    return signInFailure(request, "account");
   }
 }

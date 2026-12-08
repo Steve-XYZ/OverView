@@ -4,7 +4,7 @@ import { createSqlStore, type Sql } from "../../src/hosted/neonStore.ts";
 
 const exec = promisify(execFile);
 type Row = Record<string, unknown>;
-const JSON_COLUMNS = new Set(["collector", "snapshot", "author_emails", "via"]);
+const JSON_COLUMNS = new Set(["collector", "snapshot", "author_emails", "via", "record", "intelligence"]);
 
 interface Statement extends PromiseLike<Row[]> {
   readonly text: string;
@@ -15,13 +15,14 @@ export function postgresStore(url: string, schema: string) {
   // so credentials cannot appear in the command line or execFile's error message.
   if (!/^overview_test_[a-f0-9]+$/.test(schema)) throw new Error("Invalid test schema.");
 
-  async function run(statements: readonly string[], transaction = false): Promise<Row[][]> {
+  async function run(statements: readonly string[], transaction = false,
+    options?: { isolationLevel?: string; readOnly?: boolean }): Promise<Row[][]> {
     const connectionEnv = postgresEnvironment(url);
     const marker = `result_${crypto.randomUUID()}`;
     const nullMarker = `null_${crypto.randomUUID()}`;
     const script = [
       `SET search_path TO ${schema};`,
-      transaction ? "BEGIN;" : "",
+      transaction ? `BEGIN${options?.isolationLevel === "RepeatableRead" ? " ISOLATION LEVEL REPEATABLE READ" : ""}${options?.readOnly ? " READ ONLY" : ""};` : "",
       ...statements.flatMap((text, index) => [`\\echo ${marker}_${index}`, `${text};`]),
       transaction ? "COMMIT;" : "",
     ].join("\n");
@@ -50,7 +51,8 @@ export function postgresStore(url: string, schema: string) {
   // Neon query objects defer execution until awaited, or until transaction() collects
   // them. This adapter has the same lifetime; only the transport changes to psql.
   const sql = Object.assign(query, {
-    transaction: (statements: Statement[]) => run(statements.map((statement) => statement.text), true),
+    transaction: (statements: Statement[], options?: { isolationLevel?: string; readOnly?: boolean }) =>
+      run(statements.map((statement) => statement.text), true, options),
   }) as unknown as Sql;
 
   return {
