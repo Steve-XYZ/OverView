@@ -191,3 +191,94 @@ test("public source filters stay aligned, including when the toolbar wraps", asy
   await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
   await expect(page.getByRole("button", { name: "Apply dates" })).toBeFocused();
 });
+
+test("the report builder aligns its controls and keeps all metric fields readable on phones", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${origin}/preview#view=reports&from=2026-01-01&to=2026-12-08`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const builder = page.locator(".report-builder");
+  const type = builder.getByRole("combobox", { name: "Report type" });
+  const markdown = builder.getByRole("button", { name: "Download Markdown" });
+  const json = builder.getByRole("button", { name: "Download JSON" });
+  const copy = builder.getByRole("button", { name: "Copy Markdown" });
+  const metrics = builder.getByRole("table");
+  await expect(type).toHaveValue("weekly");
+  await expect(metrics.getByRole("rowheader", { name: "Time to merge" })).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+
+  for (const width of [2048, 1440, 1024, 768, 640, 540, 390, 320]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const layout = await builder.evaluate((panel) => {
+      const bounds = (element: Element) => {
+        const { top, bottom, left, right, height } = element.getBoundingClientRect();
+        return { top, bottom, left, right, height };
+      };
+      const row = panel.querySelector("tbody tr")!;
+      const table = panel.querySelector(".report-metrics")!;
+      return {
+        select: bounds(panel.querySelector("select")!), table: bounds(table), row: bounds(row),
+        metric: bounds(row.querySelector("button")!),
+        actions: [...panel.querySelectorAll(".report-actions button")].map(bounds),
+        values: [...row.querySelectorAll("td.number")].map(bounds),
+        headers: [...panel.querySelectorAll("thead th.number")].map(bounds),
+        tableOverflow: table.scrollWidth - table.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(layout.pageOverflow, `${width}px page overflow`).toBeLessThanOrEqual(0);
+    expect(layout.tableOverflow, `${width}px metrics overflow`).toBeLessThanOrEqual(0);
+    for (const action of layout.actions) {
+      expect(action.height).toBe(layout.select.height);
+      expect(layout.table.top - action.bottom).toBeGreaterThanOrEqual(14);
+      if (width >= 1024) expect(action.bottom).toBe(layout.select.bottom);
+    }
+    if (width >= 640) {
+      expect(layout.values.map((value) => value.right)).toEqual(layout.headers.map((header) => header.right));
+    }
+    if (width <= 390) {
+      await expect(metrics.locator(".mobile-column-label").first()).toBeVisible();
+      expect(layout.values.every((value) => value.left >= layout.row.left && value.right <= layout.row.right)).toBe(true);
+      expect(layout.values).toHaveLength(3);
+      expect(new Set(layout.values.map((value) => value.top)).size).toBe(1);
+      expect(layout.metric.left).toBe(layout.values[0]?.left);
+    }
+    if (width === 1440) await capture(page, "17-public-report.jpg");
+  }
+
+  await page.setViewportSize({ width: 390, height: 1100 });
+  const mobileAudit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(mobileAudit.violations.map((entry) => ({ id: entry.id, nodes: entry.nodes.map((node) => node.target) }))).toEqual([]);
+  await capture(page, "18-public-report-mobile.jpg");
+  const timeToMerge = metrics.getByRole("button", { name: "Time to merge" });
+  await timeToMerge.click();
+  await expect(page.getByRole("dialog").getByRole("table")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const summary = builder.locator("summary");
+  const preview = builder.locator(".report-preview");
+  await summary.click();
+  await expect(preview).toContainText("# Weekly engineering review");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  await copy.click();
+  await expect(builder.getByRole("status")).toHaveText("Markdown copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("# Weekly engineering review");
+
+  await type.focus();
+  await type.selectOption("monthly");
+  await expect(type).toHaveValue("monthly");
+  await expect(type).toBeFocused();
+  for (const [button, filename] of [[markdown, "overview-monthly.md"], [json, "overview-monthly.json"]] as const) {
+    const download = page.waitForEvent("download");
+    await button.click();
+    expect((await download).suggestedFilename()).toEqual(filename);
+  }
+
+  await page.getByRole("button", { name: "Switch color theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const audit = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(audit.violations.map((entry) => ({ id: entry.id, nodes: entry.nodes.map((node) => node.target) }))).toEqual([]);
+  await capture(page, "19-public-report-light.jpg");
+});

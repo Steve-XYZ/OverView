@@ -982,6 +982,128 @@ td button {
 .query-box input {
   min-width: min(300px, 65vw);
 }
+.report-builder {
+  --control-height: 40px;
+  container-type: inline-size;
+}
+.report-builder .panel-head {
+  padding-bottom: 5px;
+}
+.report-builder .panel-body {
+  display: grid;
+  gap: 14px;
+}
+.report-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px 18px;
+}
+.report-toolbar > label {
+  flex: 1 1 16rem;
+  max-width: 19rem;
+}
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.report-actions .action,
+.report-query .action,
+.report-query input {
+  min-height: 40px;
+}
+.report-export-status {
+  margin: 0;
+  color: var(--sub);
+  font-size: 12px;
+}
+.report-export-status:empty {
+  position: absolute;
+}
+.report-metrics {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--base) 20%, var(--panel));
+}
+.report-metrics table {
+  table-layout: fixed;
+}
+.report-metrics th,
+.report-metrics td {
+  padding: 9px 14px;
+}
+.report-builder .report-metrics th:first-child {
+  padding-left: 14px;
+}
+.report-metrics thead th.number {
+  width: 14%;
+}
+.report-metrics thead th:last-child {
+  width: 18%;
+}
+.report-metrics .row-heading {
+  background: none;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: normal;
+}
+.report-metrics tr:last-child .row-heading {
+  border-bottom: 0;
+}
+.report-metric-link {
+  min-height: 25px;
+  padding: 0;
+  color: var(--mint);
+  font-size: 12px;
+  font-weight: 750;
+  text-align: left;
+}
+.report-metric-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.report-metrics td:nth-child(2) {
+  color: var(--text);
+  font-weight: 800;
+}
+.report-metrics .missing-value,
+.report-metrics td:nth-child(3) {
+  color: var(--muted);
+}
+.mobile-column-label {
+  display: none;
+}
+.report-disclosure {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--base);
+}
+.report-disclosure summary {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  color: var(--sub);
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  list-style: none;
+}
+.report-disclosure summary::-webkit-details-marker { display: none; }
+.report-disclosure summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-right: 3px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.report-disclosure[open] summary::after { transform: rotate(225deg); }
+.report-disclosure summary:hover { color: var(--mint); }
 .report-preview {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -994,6 +1116,84 @@ td button {
   border-radius: 6px;
   margin: 12px 0 0;
   color: var(--sub);
+}
+.report-disclosure .report-preview {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 7px 7px;
+}
+.report-query {
+  margin-bottom: 0;
+}
+.report-query label {
+  flex: 1 1 14rem;
+  max-width: 36rem;
+}
+.report-query input {
+  width: 100%;
+  min-width: 0;
+}
+.report-query + :not(:empty) {
+  margin-top: 12px;
+}
+@container (max-width: 42rem) {
+  .report-toolbar > label {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
+@container (max-width: 32rem) {
+  .report-metrics table,
+  .report-metrics tbody {
+    display: block;
+  }
+  .report-metrics thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .report-metrics tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 10px;
+    align-items: center;
+    padding: 10px 12px;
+  }
+  .report-metrics tbody tr + tr { border-top: 1px solid var(--soft-line); }
+  .report-builder .report-metrics tbody .row-heading,
+  .report-metrics tbody td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    text-align: left;
+  }
+  .report-metrics .row-heading { grid-column: 1 / 3; }
+  .report-metrics td.number {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .report-metrics td:last-child {
+    grid-row: 1;
+    grid-column: 3;
+    justify-self: end;
+  }
+  .mobile-column-label {
+    display: block;
+    color: var(--muted);
+    font-size: 10px;
+    font-weight: 700;
+  }
+}
+@container (max-width: 26rem) {
+  .report-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .report-actions .primary { grid-column: 1 / -1; }
 }
 .big-stat {
   font-size: clamp(40px, 7vw, 105px);

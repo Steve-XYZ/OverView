@@ -109,14 +109,36 @@ function panel(title: string, subtitle: string, ...children: Child[]): HTMLEleme
 function empty(title: string, detail: string): HTMLElement {
   return node("div", "no-data", node("strong", "", title), node("span", "", detail));
 }
-function table(headers: string[], rows: Child[][], caption?: string, numeric: readonly number[] = []): HTMLElement {
+function table(headers: string[], rows: Child[][], caption?: string, options: {
+  numeric?: readonly number[]; stackOnMobile?: boolean;
+} = {}): HTMLElement {
+  const { numeric = [], stackOnMobile = false } = options;
   const header = node("tr", "", ...headers.map((name, index) => {
     const cell = node("th", numeric.includes(index) ? "number" : "", name);
     cell.scope = "col";
     return cell;
   }));
+  const bodyRows = rows.map((cells) => node("tr", "", ...cells.map((cell, index) => {
+    if (stackOnMobile && index === 0) {
+      const heading = node("th", "row-heading", cell);
+      heading.scope = "row";
+      return heading;
+    }
+    const isNumber = numeric.includes(index);
+    const label = stackOnMobile && isNumber ? node("span", "mobile-column-label", headers[index]) : null;
+    label?.setAttribute("aria-hidden", "true");
+    return node("td", isNumber ? "number" : "", label, cell);
+  })));
   const element = node("table", "", caption ? node("caption", "", caption) : null, node("thead", "", header),
-    node("tbody", "", ...rows.map((cells) => node("tr", "", ...cells.map((cell, index) => node("td", numeric.includes(index) ? "number" : "", cell))))));
+    node("tbody", "", ...bodyRows));
+  if (stackOnMobile) {
+    // Preserve table navigation in browsers that drop native roles when table elements use grid.
+    element.setAttribute("role", "table");
+    for (const group of element.querySelectorAll("thead, tbody")) group.setAttribute("role", "rowgroup");
+    for (const row of element.rows) row.setAttribute("role", "row");
+    for (const cell of element.querySelectorAll("th, td")) cell.setAttribute("role",
+      cell.matches("[scope=row]") ? "rowheader" : cell.matches("th") ? "columnheader" : "cell");
+  }
   return node("div", "table-wrap", element);
 }
 function picker(label: string, entries: readonly { key: string; label: string }[], selected: string | null, change: (key: string) => void): HTMLLabelElement {
@@ -221,15 +243,16 @@ function cards(data: Analytics, ids: readonly string[]): HTMLElement {
   }
   return strip;
 }
-function catalogTable(data: Analytics, ids: readonly string[]): HTMLElement {
+function catalogTable(data: Analytics, ids: readonly string[], stackOnMobile = false): HTMLElement {
   return table(["Metric", "Current", "Prior", "Samples", "Coverage"], ids.flatMap((id) => {
     const metric = data.catalog.find((entry) => entry.id === id);
     const value = data.values[id];
     if (!metric || !value) return [];
-    return [[button(metric.title, () => { void inspect({ metric: id }); }, "plain"),
-      displayMetric(value.value, metric.unit), displayMetric(value.previous, metric.unit),
+    return [[button(metric.title, () => { void inspect({ metric: id }); }, stackOnMobile ? "report-metric-link" : "plain"),
+      stackOnMobile && value.value === null ? node("span", "missing-value", "—") : displayMetric(value.value, metric.unit),
+      displayMetric(value.previous, metric.unit),
       formatInt.format(value.count), coveragePill(value.quality)]];
-  }), undefined, [1, 2, 3]);
+  }), undefined, { numeric: [1, 2, 3], stackOnMobile });
 }
 function dailyLegend(): HTMLElement {
   return node("div", "legend", ...activityNames.map((name, index) => {
@@ -537,7 +560,7 @@ function reports(data: Analytics): Child[] {
   input.placeholder = "How many PRs merged?";
   const answer = node("div");
   answer.setAttribute("aria-live", "polite");
-  const form = node("form", "query-box", node("label", "", "Question", input));
+  const form = node("form", "query-box report-query", node("label", "", "Question", input));
   const ask = node("button", "action", "Find metric");
   ask.type = "submit";
   form.append(ask);
@@ -566,16 +589,23 @@ function reports(data: Analytics): Child[] {
       node("p", "muted", metric.definition)), node("span", "", displayMetric(result.value, metric.unit)),
       button("Inspect evidence", () => { void inspect({ metric: metric.id }); })));
   });
-  const exportActions = node("div", "row-actions",
+  const exportStatus = node("p", "report-export-status");
+  exportStatus.setAttribute("role", "status");
+  const exportActions = node("div", "report-actions",
     button("Download Markdown", () => download(`overview-${reportType}.md`, preview, "text/markdown;charset=utf-8"), "action primary"),
     button("Download JSON", () => download(`overview-${reportType}.json`,
       JSON.stringify({ window: data.window, type: reportType, metrics: Object.fromEntries(reportTypes[reportType].metrics
         .map((id) => [id, data.values[id]])) }, null, 2), "application/json")),
-    button("Copy Markdown", () => {
-      void navigator.clipboard?.writeText(preview).then(() => {
-        byId("status").textContent = "Report copied.";
-      }).catch(() => { byId("status").textContent = "Clipboard unavailable. Download Markdown to copy the report."; });
+    button("Copy Markdown", async () => {
+      try {
+        await navigator.clipboard.writeText(preview);
+        exportStatus.textContent = "Markdown copied.";
+      } catch {
+        exportStatus.textContent = "Clipboard unavailable. Download Markdown to copy the report.";
+      }
     }));
+  exportActions.setAttribute("role", "group");
+  exportActions.setAttribute("aria-label", "Export report");
   if (data.localAnalysis) form.append(button("Ask local model", () => {
     if (!input.reportValidity()) return;
     answer.replaceChildren(node("p", "muted", "Running local analysis…"));
@@ -586,16 +616,20 @@ function reports(data: Analytics): Child[] {
       answer.replaceChildren(node("p", "muted", "Ollama · AI-assisted interpretation"), node("pre", "report-preview", result.answer));
     }).catch((error: unknown) => answer.replaceChildren(node("p", "status error", error instanceof Error ? error.message : "Local analysis failed.")));
   }));
-  return [panel("Report builder", "Uses the current date and project filters",
-    picker("Report type", Object.entries(reportTypes).map(([key, value]) => ({ key, label: value.name })), reportType, (key) => {
-      reportType = key as ReportType;
-      const days = { daily: "1", weekly: "7", monthly: "30", project: "30", agents: "30", performance: "90", annual: "365" }[reportType];
-      if (!params.has("from") && params.get("days") !== days) navigate({ days });
-      else render(data);
-    }), exportActions,
-    catalogTable(data, reportTypes[reportType].metrics),
-    node("details", "", node("summary", "", "Markdown preview"), node("pre", "report-preview", preview))),
-  panel("Query your metrics", "Resolves common engineering questions against the selected window", form, answer)];
+  const type = picker("Report type", Object.entries(reportTypes).map(([key, value]) => ({ key, label: value.name })), reportType, (key) => {
+    reportType = key as ReportType;
+    const days = { daily: "1", weekly: "7", monthly: "30", project: "30", agents: "30", performance: "90", annual: "365" }[reportType];
+    if (!params.has("from") && params.get("days") !== days) navigate({ days });
+    else render(data);
+  });
+  type.className = "filter-field filter-select";
+  type.querySelector("select")!.id = "report-type";
+  const metrics = catalogTable(data, reportTypes[reportType].metrics, true);
+  metrics.classList.add("report-metrics");
+  const builder = panel("Report builder", "", node("div", "report-toolbar", type, exportActions), exportStatus, metrics,
+    node("details", "report-disclosure", node("summary", "", "Markdown preview"), node("pre", "report-preview", preview)));
+  builder.classList.add("report-builder");
+  return [builder, panel("Query your metrics", "Resolves common engineering questions against the selected window", form, answer)];
 }
 
 function wrapped(data: Analytics): Child[] {
@@ -845,6 +879,7 @@ function renderFilters(data?: Analytics): void {
   }
 }
 function render(data: Analytics): void {
+  const reportTypeWasFocused = document.activeElement?.id === "report-type";
   current = data;
   clearCharts();
   renderHeading(data);
@@ -866,6 +901,7 @@ function render(data: Analytics): void {
     button("Sources", () => navigate({ view: "sources" }), "plain")));
   }
   for (const child of renderView[active](data)) if (child) content.append(child);
+  if (reportTypeWasFocused) document.getElementById("report-type")?.focus({ preventScroll: true });
 }
 async function load(): Promise<void> {
   const previousView = active;
