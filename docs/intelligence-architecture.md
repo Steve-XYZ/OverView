@@ -32,7 +32,7 @@ Percentiles use linear interpolation over sorted observed samples. Partial scope
 
 ## Known coverage and operating limits
 
-- The hosted Vercel request body limit and existing single-publication contract constrain publication size to 3.5 MB. Very large local histories can require a smaller publication coverage window or multiple repository-scoped collectors. There is no staged/chunked publication protocol in this version.
+- Hosted publication uses bounded compression above the 3.5 MB wire limit. The compressed wrapper must still fit that limit, and decompressed JSON is capped at 28 MB. Histories beyond those limits need smaller publication windows or multiple repository-scoped collectors.
 - GitHub Actions CI duration uses the job span when every non-skipped job has both timestamps. It remains unavailable for attempts without complete job metadata. Reopen intervals can be partial, and REST search caps and missing permissions can limit backfill.
 - Production status metadata varies by provider. GitHub deployment success confirms a production event only when the production environment flag is set. Incidents, remediation, other CI systems, and deployment classification need explicit imports.
 - Agent tracking covers supported stored fields. Provider charges, subscription limits, native link identifiers, tool retries, human approvals, and complete parent/child relationships are unavailable on some harnesses. Platform support is strongest where providers expose their own local logs. There is no cross-provider task-equivalence scoring.

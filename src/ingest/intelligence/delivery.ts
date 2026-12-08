@@ -37,6 +37,8 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
   const common = { source: "github" as const, repository };
   await scan("ci", async () => {
     const events: Evidence[] = [];
+    const previous = new Map(db.prepare("SELECT id, record FROM intelligence_event WHERE kind='ci' AND repository=?")
+      .all(repository).map((entry) => [entry.id, JSON.parse(String(entry.record)) as Evidence<"ci">]));
     async function window(from: number, to: number): Promise<boolean> {
       const filter = encodeURIComponent(`${new Date(from).toISOString()}..${new Date(to).toISOString()}`);
       const runs = await read(`${prefix}/actions/runs?created=${filter}&per_page=100`);
@@ -62,19 +64,23 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
           const conclusion = str(version.conclusion);
           const start = timestamp(version.run_started_at);
           if (sequence === undefined || version.status !== "completed" || !conclusion) continue;
-          let finishedAt: number | undefined;
-          let executionStartedAt: number | undefined;
+          const id = `${slug}:run:${runId}:${sequence}`;
+          const cached = previous.get(id);
+          let finishedAt = cached?.numbers.finishedAt;
+          let executionStartedAt = cached?.numbers.executionStartedAt;
           try {
-            const jobs = (await read(`${prefix}/actions/runs/${runId}/attempts/${sequence}/jobs?per_page=100`)).map(record);
-            const active = jobs.filter((job) => job.conclusion !== "skipped");
-            const starts = active.map((job) => timestamp(job.started_at));
-            const finishes = active.map((job) => timestamp(job.completed_at));
-            if (active.length && starts.every((t) => t !== undefined) && finishes.every((t) => t !== undefined)) {
-              executionStartedAt = Math.min(...starts);
-              finishedAt = Math.max(...finishes);
+            if (finishedAt === undefined || executionStartedAt === undefined) {
+              const jobs = (await read(`${prefix}/actions/runs/${runId}/attempts/${sequence}/jobs?per_page=100`)).map(record);
+              const active = jobs.filter((job) => job.conclusion !== "skipped");
+              const starts = active.map((job) => timestamp(job.started_at));
+              const finishes = active.map((job) => timestamp(job.completed_at));
+              if (active.length && starts.every((t) => t !== undefined) && finishes.every((t) => t !== undefined)) {
+                executionStartedAt = Math.min(...starts);
+                finishedAt = Math.max(...finishes);
+              }
             }
           } catch { /* Job metadata requires separate permission on some repositories. */ }
-          events.push({ ...common, id: `${slug}:run:${runId}:${sequence}`, kind: "ci", at: sequence === 1 ? opened : start ?? opened,
+          events.push({ ...common, id, kind: "ci", at: sequence === 1 ? opened : start ?? opened,
             label: str(version.name)?.slice(0, 512) ?? "Workflow attempt", url: url(version.html_url),
             text: { conclusion }, numbers: { attempt: sequence, ...(start === undefined ? {} : { startedAt: start }),
               ...(executionStartedAt === undefined ? {} : { executionStartedAt }), ...(finishedAt === undefined ? {} : { finishedAt }) } });
@@ -85,15 +91,26 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
     const complete = await window(since, observedThrough);
     return { events, complete };
   });
-  await scan("release", async () => ({
-    events: (await read(`${prefix}/releases?per_page=100`)).flatMap((value): Evidence<"release">[] => {
+  await scan("release", async () => {
+    const events: Evidence<"release">[] = [];
+    for (const value of await read(`${prefix}/releases?per_page=100`)) {
       const release = record(value);
       const at = timestamp(release.published_at);
-      if (at === undefined || at < since || release.draft === true || num(release.id) === undefined) return [];
-      return [{ ...common, id: `${slug}:release:${release.id}`, kind: "release", at,
-        label: (str(release.name) ?? str(release.tag_name) ?? "Release").slice(0, 512), url: url(release.html_url), numbers: {}, text: {} }];
-    }), complete: true,
-  }));
+      if (at === undefined || at < since || release.draft === true || num(release.id) === undefined) continue;
+      const tag = str(release.tag_name);
+      let sha: string | undefined;
+      if (tag) {
+        try {
+          const tagged = record((await read(`${prefix}/commits/${encodeURIComponent(tag)}`))[0]);
+          sha = typeof tagged.sha === "string" && /^[a-f0-9]{40}$/i.test(tagged.sha) ? tagged.sha : undefined;
+        } catch { /* Release metadata is still useful when its tag cannot be resolved. */ }
+      }
+      events.push({ ...common, id: `${slug}:release:${release.id}`, kind: "release", at,
+        label: (str(release.name) ?? tag ?? "Release").slice(0, 512), url: url(release.html_url),
+        numbers: {}, text: sha === undefined ? {} : { sha } });
+    }
+    return { events, complete: true };
+  });
   await scan("deployment", async () => {
     const events: Evidence[] = [];
     const deployments = await read(`${prefix}/deployments?per_page=100`);

@@ -4,6 +4,7 @@ import { createRangeWindow, type MetricWindow } from "../metrics/window.ts";
 import { emptyExtension, type Coverage, type Evidence, type Project } from "./evidence.ts";
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
 export type View = "overview" | "delivery" | "portfolio" | "agents" | "codebase" | "reports" | "wrapped" | "sources";
 type Unit = "count" | "hours" | "percent" | "usd" | "tokens" | "lines" | "per day";
 type Method = "count" | "sum" | "median" | "rate" | "average" | "frequency";
@@ -521,7 +522,10 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
   const repoLabels = new Map(facts.repositories.map((repo) => [repo.key, repo.slug ?? repo.localPath?.split(/[/\\]/).at(-1) ?? repo.key]));
   const portfolio = projects.map((group) => ({
     ...group, counts: group.repositories.reduce((counts, repo) => counts.map((count, index) => count + (byRepo.get(repo)?.[index] ?? 0)), [0, 0, 0, 0]),
-    lastActivity: Math.max(0, ...group.repositories.map((repo) => lastByRepo.get(repo) ?? 0)) || null,
+    lastActivity: Math.max(0, ...group.repositories.map((repo) => {
+      const head = Date.parse(facts.repositories.find((entry) => entry.key === repo)?.headCommittedAt ?? "");
+      return Math.max(lastByRepo.get(repo) ?? 0, head <= query.window.toMs ? head : 0);
+    })) || null,
     wip: (current.get("wip") ?? []).filter((pull) => pull.repository !== null && group.repositories.includes(pull.repository)).length,
   }));
   const projectSeries = portfolio.filter((project) => sumCounts(project.counts) > 0)
@@ -549,6 +553,10 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
     if (merge && deployment.text.outcome !== "failed-before-release") addFlow(
       linkedPrKeys.has(merge) ? "Linked PR merges" : "Other PR merges", "Production deployments", 1);
   }
+  for (const release of of("release").filter((entry) => inWindow(entry.at))) {
+    const merge = release.text.pullRequest ?? mergeSha.get(`${release.repository}:${release.text.sha ?? ""}`);
+    if (merge) addFlow(linkedPrKeys.has(merge) ? "Linked PR merges" : "Other PR merges", "Tagged releases", 1);
+  }
   const closeDeltas = of("pull").flatMap((entry) => [
     [entry.at, 1] as const, ...(entry.numbers.closedAt === undefined ? [] : [[entry.numbers.closedAt, -1] as const]),
   ]).sort((left, right) => left[0] - right[0]);
@@ -571,6 +579,14 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
     repository: entries[0]!.repository, at: entries[0]!.at,
     lines: entries.reduce((total, entry) => total + (entry.numbers.lines ?? 0), 0),
   })).sort((a, b) => a.at - b.at);
+  const observedDays = dayRows.slice(0, -1).filter((entry) => entry.known);
+  const observedCounts = observedDays.map((entry) => sumCounts(entry.counts)).sort((a, b) => a - b);
+  const center = percentile(observedCounts, 0.5) ?? 0;
+  const deviation = percentile(observedCounts.map((count) => Math.abs(center - count)).sort((a, b) => a - b), 0.5) ?? 0;
+  const threshold = center + Math.max(5, 4 * deviation);
+  const spikes = observedDays.length >= 14 ? observedDays.flatMap((entry) =>
+    sumCounts(entry.counts) >= threshold ? [{ day: entry.day, observed: sumCounts(entry.counts) }] : [])
+    .sort((a, b) => b.observed - a.observed).slice(0, 4) : [];
   const files = of("file").filter((entry) => inWindow(entry.at));
   const hotspots = [...Map.groupBy(files, (entry) => JSON.stringify([entry.repository, entry.text.module ?? entry.label])).values()].map((entries) => {
     const newest = entries.filter((entry) => entry.numbers.complexity !== undefined).sort((a, b) => b.at - a.at)[0] ?? entries[0]!;
@@ -582,7 +598,9 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
   return {
     hosted, localAnalysis: false as boolean, window: query.window, previous: query.previous, sync: facts.collector.sync, historyFrom,
     catalog, values, coverage: cover, repositories: [...repoLabels].map(([key, label]) => ({ key, label, counts: byRepo.get(key) ?? [0, 0, 0, 0] })),
-    projects: portfolio, projectSeries, cumulative, pullSamples: of("pull").length,
+    projects: portfolio.map((entry) => ({
+      ...entry, idleDays: entry.lastActivity === null ? null : Math.floor((query.window.toMs - entry.lastActivity) / DAY),
+    })), projectSeries, spikes, cumulative, pullSamples: of("pull").length,
     flows: [...flows].map(([key, value]) => {
       const [source, target] = JSON.parse(key) as [string, string];
       return { source, target, value };

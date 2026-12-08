@@ -25,6 +25,7 @@ import {
 import { authorizeUrl, exchangeCodeForIdentity, type FetchLike } from "./github.ts";
 import type { HostedStore, HostedUser } from "./store.ts";
 import {
+  decodePublicationBody,
   isLedgerPublication,
   isPublicationEnvelope,
   MAX_PUBLICATION_BYTES,
@@ -268,9 +269,9 @@ export async function handlePublish(request: Request, deps: PublishDeps): Promis
   }
   let body: unknown;
   try {
-    body = JSON.parse(raw);
+    body = await decodePublicationBody(raw);
   } catch {
-    return json(400, { error: "Publication must be valid JSON." });
+    return json(400, { error: "Publication must be valid bounded JSON." });
   }
   // Version 2 carries normalized facts and the snapshots derived from them; version 1
   // is snapshots alone, and is still accepted so an older collector keeps working.

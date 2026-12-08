@@ -264,6 +264,9 @@ function overview(data: Analytics): Child[] {
   });
   return [
     cards(data, activityIds),
+    node("div", "freshness", node("span", "live-dot"), node("span", "",
+      data.sync.lastRunAt ? `Last collection ${longDate(Date.parse(data.sync.lastRunAt), data.window.timeZone)}`
+        : "Collection freshness unavailable"), button("Source coverage", () => navigate({ view: "sources" }), "plain")),
     node("div", "split", panel("Activity trend", "Observed engineering events by local calendar day",
       dailyLegend(), chartAvailable ? trend : empty("Activity trend unavailable", "Sync a configured repository to start collecting Git and GitHub records."),
       button("Daily data", () => dailyTable(data), "plain")),
@@ -276,7 +279,11 @@ function overview(data: Analytics): Child[] {
           const [weekday = "", hour = ""] = entry.key.split(":");
           return [weekday, button(hour, () => { void inspect({ weekday, hour }); }, "plain"), text(entry.value)];
         }))), "plain") : null)),
-    changes.length ? panel("Period changes", "Changes of at least 3 records and 30% against the prior window", node("div", "row-actions", ...changes)) : null,
+    changes.length || data.spikes.length ? panel("Significant changes", "Period changes and unusually active days among observed records",
+      changes.length ? node("div", "row-actions", ...changes) : null,
+      data.spikes.length ? table(["Day", "Observed events"], data.spikes.map((spike) => [
+        button(spike.day, () => { void inspect({ day: spike.day }); }, "plain"), text(spike.observed),
+      ])) : null) : null,
     panel("Repository activity", "Compare observed volume and filter to a repository", repositoryTable(data)),
     params.has("metric") ? panel("Report evidence", "Records linked from the selected metric", ...evidenceBody(data,
       (page) => navigate({ page: String(page) }))) : null,
@@ -344,6 +351,12 @@ function portfolio(data: Analytics): Child[] {
       data.projectSeries.length ? button("Stream data", () => setDialog("Daily project activity",
         table(["Day", ...data.projectSeries.map((entry) => entry.name)], data.daily.map((entry, index) =>
           [entry.day, ...data.projectSeries.map((project) => project.days[index] ? text(project.days[index]) : "—")]))), "plain") : null),
+    panel("Project maintenance", "Latest observed activity or tracked branch head and current PR backlog",
+      data.projects.length ? table(["Project", "Days since activity", "Open PRs"], [...data.projects].sort((a, b) =>
+        (b.idleDays ?? -1) - (a.idleDays ?? -1)).map((project) =>
+        [button(project.name, () => navigate({ project: project.id, repository: null }), "plain"),
+          text(project.idleDays), project.wip ? text(project.wip) : "—"])) :
+        empty("No project maintenance evidence", "Add and sync projects to see their latest observed activity.")),
     panel("Repository comparison", "Repository evidence in the selected window", repositoryTable(data)),
     panel("Delivery connections", "Explicit issue links from commit subjects, PR titles, branches, and squash merges",
       data.flows.length ? node("div", "split even", links, table(["From", "To", "Links"], data.flows.map((entry) =>

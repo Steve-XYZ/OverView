@@ -1057,3 +1057,17 @@ dialog::backdrop {
     overflow-wrap: normal;
   }
 }
+
+.freshness {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: 11px;
+  margin: -5px 0 12px;
+}
+
+.freshness .plain {
+  margin-left: auto;
+}

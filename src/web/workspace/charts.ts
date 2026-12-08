@@ -165,7 +165,7 @@ export function projectStream(target: HTMLElement, data: Analytics, click: (id: 
 
 export function flowMap(target: HTMLElement, data: Analytics): void {
   const names = [...new Set(data.flows.flatMap((entry) => [entry.source, entry.target]))];
-  chart(target, "Observed links between issues, commits, pull request merges and production deployments", {
+  chart(target, "Observed links between issues, commits, pull request merges, tagged releases, and production deployments", {
     series: [{ type: "sankey", data: names.map((name) => ({ name })), links: data.flows,
       left: 8, right: 128, top: 8, bottom: 12, nodeAlign: "left", draggable: false,
       label: { color: themeValue("--text"), fontSize: 10 },

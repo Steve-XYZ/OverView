@@ -10,11 +10,12 @@ import { analyticsQuery, buildAnalytics } from "../src/intelligence/analytics.ts
 import { isEvidence, type Evidence } from "../src/intelligence/evidence.ts";
 import { askLocalModel } from "../src/intelligence/interpret.ts";
 import { renderReport, evidenceCsv } from "../src/intelligence/reports.ts";
-import { collectAgents } from "../src/ingest/intelligence/agents.ts";
+import { collectAgents, geminiRecord } from "../src/ingest/intelligence/agents.ts";
 import { collectLinearHistory } from "../src/ingest/intelligence/linear.ts";
+import { collectDependencies } from "../src/ingest/intelligence/dependencies.ts";
 import { collectDelivery } from "../src/ingest/intelligence/delivery.ts";
 import { importEvidence, importLcov } from "../src/ingest/intelligence/import.ts";
-import { buildLedgerPublication, buildPublication, isLedgerPublication } from "../src/publish/publish.ts";
+import { buildLedgerPublication, buildPublication, decodePublicationBody, isLedgerPublication, publishToHost, MAX_PUBLICATION_BYTES } from "../src/publish/publish.ts";
 import { MIGRATIONS } from "../src/store/schema.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { readExtension, storeEvidence } from "../src/store/intelligence.ts";
@@ -305,4 +306,68 @@ test("deduplicates repeated LCOV file lines and uses measured lines as the denom
     const data = build(readExtension(db, 0, now).events);
     assert.ok(Math.abs((data.values.testCoverage?.value ?? 0) - 200 / 3) < 1e-9);
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+
+test("collects an SPDX dependency graph and distinguishes a verified empty advisory scan", async () => {
+  const db = openDatabase(":memory:");
+  try {
+    const read = async (url: string) => url.includes("/sbom") ? [{ sbom: {
+      packages: [
+        { SPDXID: "SPDXRef-a", name: "service", versionInfo: "4.1" },
+        { SPDXID: "SPDXRef-b", name: "dependency", versionInfo: "1.7" },
+      ],
+      relationships: [{ SPDXID: "edge", spdxElementId: "SPDXRef-a", relatedSpdxElement: "SPDXRef-b", relationshipType: "DEPENDS_ON" }],
+    } }] : [];
+    assert.deepEqual(await collectDependencies(db, repo, "acme/service", read), []);
+    const now = Date.now();
+    const intelligence = readExtension(db, now - hour, now);
+    assert.equal(intelligence.events.filter((entry) => entry.kind === "dependency").length, 2);
+    assert.equal(intelligence.events.find((entry) => entry.kind === "edge")?.text.target, "dependency");
+    assert.equal(intelligence.events.find((entry) => entry.kind === "advisoryScan")?.numbers.count, 0);
+    assert.equal(intelligence.coverage.find((entry) => entry.kind === "vulnerability")?.status, "complete");
+  } finally { db.close(); }
+});
+
+test("projects Gemini CLI usage without retaining conversation or tool arguments", () => {
+  const state = {};
+  const scope = () => repo;
+  geminiRecord({ sessionId: "native", projectHash: "local", startTime: new Date(base).toISOString(), directories: ["/hidden"] }, state, scope);
+  const data = geminiRecord({ id: "message", timestamp: new Date(base + hour).toISOString(), type: "gemini",
+    model: "gemini-3", content: "raw prompt", tokens: { input: 10, output: 12, cached: 4, thoughts: 3 },
+    toolCalls: [{ id: "run", name: "shell", status: "success", args: "raw command" }],
+  }, state, scope);
+  assert.equal(data[0]?.kind, "turn");
+  const usage = data.find((entry) => entry.kind === "turn")?.numbers;
+  assert.deepEqual(usage, { input: 10, output: 12, cached: 4, reasoning: 3 });
+  assert.equal(data.find((entry) => entry.kind === "tool")?.text.outcome, "success");
+  assert.doesNotMatch(JSON.stringify(data), /raw prompt|raw command|\/hidden/);
+});
+
+
+test("compresses large publications without changing ledger content or trust boundaries", async () => {
+  const seeded = seedDatabase();
+  try {
+    const repository = String(seeded.db.prepare("SELECT key FROM repository").get()?.key);
+    const records = Array.from({ length: 14_000 }, (_, index) => event({
+      kind: "turn", id: String(index), at: base + index, repository,
+      text: { session: "s", model: "gpt-5", provider: "openai" }, numbers: { input: 100, output: 20, cached: 10, reasoning: 5 },
+    }));
+    storeEvidence(seeded.db, records);
+    const publication = buildLedgerPublication(seeded.db, { ...defaultConfig(), intelligence: { publish: ["agents"] } }, now);
+    assert.ok(Buffer.byteLength(JSON.stringify(publication)) > MAX_PUBLICATION_BYTES);
+    let called = false;
+    await publishToHost("https://overview.example/api/publish", "x".repeat(64), publication, async (_url, request) => {
+      called = true;
+      const body = String(request?.body);
+      assert.ok(Buffer.byteLength(body) < MAX_PUBLICATION_BYTES);
+      assert.equal(JSON.parse(body).encoding, "overview-gzip-base64");
+      const decoded = await decodePublicationBody(body);
+      assert.equal(isLedgerPublication(decoded), true);
+      assert.deepEqual(decoded, publication);
+      return Response.json({ publishedAt: new Date(now).toISOString(), alreadyCurrent: false });
+    });
+    assert.ok(called);
+    await assert.rejects(decodePublicationBody('{"encoding":"overview-gzip-base64","data":"bad+"}'));
+  } finally { seeded.db.close(); }
 });

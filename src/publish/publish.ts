@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gzip, gunzip } from "node:zlib";
 import { isExtension, type Extension } from "../intelligence/evidence.ts";
 import { publishExtension } from "../intelligence/redaction.ts";
 import { readExtension } from "../store/intelligence.ts";
@@ -41,6 +43,9 @@ export const MIN_COVERAGE_DAYS = 90;
 
 /** Vercel caps a function request body below 4.5 MB; stay clear of it. */
 export const MAX_PUBLICATION_BYTES = 3_500_000;
+export const MAX_DECODED_PUBLICATION_BYTES = 28_000_000;
+const compressPublication = promisify(gzip);
+const decompressPublication = promisify(gunzip);
 
 /** Per-table record caps, so one publication cannot enqueue an unbounded write. */
 const MAX_RECORDS: Readonly<Record<Exclude<keyof LedgerFacts, "intelligence">, number>> = {
@@ -168,9 +173,12 @@ export function buildLedgerPublication(
   const findCommit = db.prepare(`SELECT c.committed_at_ms FROM commit_event c JOIN repository r ON c.repository_id = r.id
     WHERE c.sha = ? AND r.key = ?`);
   const extension: Extension = { ...raw, events: raw.events.map((event) => {
-    if (event.kind !== "deployment" || !event.text.sha) return event;
-    const value = event.numbers.committedAt ?? findCommit.get(event.text.sha, event.repository)?.committed_at_ms;
+    if ((event.kind !== "deployment" && event.kind !== "release") || !event.text.sha) return event;
     const pullRequest = pullsBySha.get(`${event.repository}:${event.text.sha}`);
+    if (event.kind === "release") return {
+      ...event, text: pullRequest === undefined ? event.text : { ...event.text, pullRequest },
+    };
+    const value = event.numbers.committedAt ?? findCommit.get(event.text.sha, event.repository)?.committed_at_ms;
     return { ...event,
       numbers: typeof value === "number" ? { ...event.numbers, committedAt: value } : event.numbers,
       text: pullRequest === undefined ? event.text : { ...event.text, pullRequest },
@@ -515,7 +523,11 @@ export async function publishToHost(
     throw new Error("The publication does not match its schema or content id.");
   }
 
-  const body = JSON.stringify(publication);
+  const plain = JSON.stringify(publication);
+  const plainBytes = Buffer.byteLength(plain);
+  const body = plainBytes > MAX_PUBLICATION_BYTES && plainBytes <= MAX_DECODED_PUBLICATION_BYTES
+    ? JSON.stringify({ encoding: "overview-gzip-base64", data: (await compressPublication(plain)).toString("base64") })
+    : plain;
   const bytes = Buffer.byteLength(body);
   if (bytes > MAX_PUBLICATION_BYTES) {
     throw new Error(
@@ -557,6 +569,18 @@ export async function publishToHost(
     throw new Error("Publish failed: the hosted application returned an invalid response.");
   }
   return { publishedAt: parsed["publishedAt"], alreadyCurrent: parsed["alreadyCurrent"] };
+}
+
+/** The wire wrapper is optional and does not change the ledger content ID. */
+export async function decodePublicationBody(raw: string): Promise<unknown> {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed) || parsed.encoding !== "overview-gzip-base64") return parsed;
+  if (!hasOnlyKeys(parsed, ["encoding", "data"]) || typeof parsed.data !== "string" ||
+    parsed.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(parsed.data)) {
+    throw new Error("Invalid compressed publication wrapper.");
+  }
+  const output = await decompressPublication(Buffer.from(parsed.data, "base64"), { maxOutputLength: MAX_DECODED_PUBLICATION_BYTES });
+  return JSON.parse(output.toString("utf8")) as unknown;
 }
 
 /* -------------------------------------------------------------- validation */

@@ -49,7 +49,7 @@ export function publishExtension(extension: Extension, config: OverviewConfig,
     const text = Object.fromEntries(Object.entries(event.text).flatMap(([key, value]) => {
       if (value === undefined) return [];
       if (["deployment", "incident", "issue"].includes(key)) return [[key, opaque(value)]];
-      if ((key === "target" && event.kind === "attribution") || (key === "pullRequest" && event.kind === "deployment")) {
+      if ((key === "target" && event.kind === "attribution") || (key === "pullRequest" && (event.kind === "deployment" || event.kind === "release"))) {
         const target = translateTarget(value);
         return target === null ? [] : [[key, target]];
       }

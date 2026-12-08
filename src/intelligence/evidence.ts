@@ -1,7 +1,7 @@
 /** The allowlisted extension to the engineering ledger. Units are part of the schema. */
 export const evidenceFields = {
   ci: { text: ["conclusion"], numbers: ["startedAt", "executionStartedAt", "finishedAt", "attempt"] },
-  release: { text: [], numbers: [] },
+  release: { text: ["sha", "pullRequest"], numbers: [] },
   deployment: { text: ["environment", "sha", "outcome", "classification", "pullRequest"], numbers: ["committedAt"] },
   incident: { text: ["deployment"], numbers: ["resolvedAt"] },
   remediation: { text: ["incident", "deployment"], numbers: [] },
