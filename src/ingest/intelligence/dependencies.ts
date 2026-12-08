@@ -8,13 +8,14 @@ export async function collectDependencies(db: Db, repository: string, slug: stri
   if (!/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(slug) || /\/(?:\.|\.\.)$/.test(slug)) return [];
   const at = Date.now();
   const day = new Date(at).toISOString().slice(0, 10);
-  const snapshot = (kind: string, id: string) => opaque(`${repository}:${day}:${kind}:${id}`);
+  const snapshotId = (kind: string, id: string) => opaque(`${repository}:${day}:${kind}:${id}`);
   const common = { source: "github" as const, at, repository, url: null };
   const warnings: string[] = [];
   try {
     const response = await read(`repos/${slug}/dependency-graph/sbom`);
     const graph = record(record(response[0]).sbom);
     if (!Array.isArray(graph.packages)) throw new Error("No package inventory");
+    const snapshot = opaque(JSON.stringify(graph));
     const names = new Map<string, string>();
     const events: Evidence[] = [];
     for (const value of graph.packages) {
@@ -24,8 +25,8 @@ export async function collectDependencies(db: Db, repository: string, slug: stri
       if (!id || !name) continue;
       const version = str(pkg.versionInfo);
       names.set(id, name.slice(0, 200));
-      events.push({ ...common, id: snapshot("dependency", id), kind: "dependency", label: name.slice(0, 512),
-        text: { category: "spdx", ...(version ? { target: version.slice(0, 512) } : {}), outcome: "observed" }, numbers: {} });
+      events.push({ ...common, id: snapshotId("dependency", id), kind: "dependency", label: name.slice(0, 512),
+        text: { category: "spdx", ...(version ? { target: version.slice(0, 512) } : {}), outcome: "observed", snapshot }, numbers: {} });
     }
     for (const value of Array.isArray(graph.relationships) ? graph.relationships : []) {
       const edge = record(value);
@@ -33,11 +34,11 @@ export async function collectDependencies(db: Db, repository: string, slug: stri
       const from = names.get(String(edge.spdxElementId));
       const target = names.get(String(edge.relatedSpdxElement));
       if (!from || !target) continue;
-      events.push({ ...common, id: snapshot("edge", `${edge.spdxElementId}:${edge.relatedSpdxElement}`),
-        kind: "edge", label: "Package dependency", text: { from, target, category: "spdx" }, numbers: {} });
+      events.push({ ...common, id: snapshotId("edge", `${edge.spdxElementId}:${edge.relatedSpdxElement}`),
+        kind: "edge", label: "Package dependency", text: { from, target, category: "spdx", snapshot }, numbers: {} });
     }
-    events.push({ ...common, id: snapshot("dependencyScan", "complete"), kind: "dependencyScan",
-      label: "GitHub SPDX dependency snapshot", text: {}, numbers: {} });
+    events.push({ ...common, id: snapshotId("dependencyScan", "complete"), kind: "dependencyScan",
+      label: "GitHub SPDX dependency snapshot", text: { snapshot }, numbers: {} });
     storeEvidence(db, events, [{ source: "github", kind: "dependency", repository, from: at, through: at, status: "complete" }]);
   } catch {
     warnings.push(`GitHub dependency inventory unavailable for ${slug}.`);
@@ -53,11 +54,11 @@ export async function collectDependencies(db: Db, repository: string, slug: stri
       const id = str(advisory.ghsa_id);
       if (typeof alert.number !== "number" || !name || !id) continue;
       const href = str(alert.html_url);
-      events.push({ ...common, id: snapshot("vulnerability", String(alert.number)), kind: "vulnerability",
+      events.push({ ...common, id: snapshotId("vulnerability", String(alert.number)), kind: "vulnerability",
         url: href?.startsWith("https://github.com/") ? href : null, label: `${name} · ${id}`.slice(0, 512),
         text: { category: severity ?? "unknown", target: id, outcome: "open" }, numbers: {} });
     }
-    events.push({ ...common, id: snapshot("advisoryScan", "complete"), kind: "advisoryScan",
+    events.push({ ...common, id: snapshotId("advisoryScan", "complete"), kind: "advisoryScan",
       label: "Dependabot open alert snapshot", text: {}, numbers: { count: events.length } });
     storeEvidence(db, events, [{ source: "github", kind: "vulnerability", repository, from: at, through: at, status: "complete" }]);
   } catch {

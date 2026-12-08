@@ -458,6 +458,10 @@ test("an empty SPDX snapshot clears GitHub inventory and edges while preserving 
     assert.equal(build(readExtension(db, base, now).events).code.edges.length, 2);
 
     observedAt = base;
+    const renamed = { ...graph, packages: graph.packages.map(({ SPDXID, name }) => ({ SPDXID: `${SPDXID}-new`, name })),
+      relationships: [{ spdxElementId: "a-new", relatedSpdxElement: "b-new", relationshipType: "DEPENDS_ON" }] };
+    assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? [{ sbom: renamed }] : []), []);
+    assert.equal(build(readExtension(db, base, now).events).code.dependencies.length, 2);
     assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) =>
       url.endsWith("/sbom") ? [{ sbom: { packages: [], relationships: [] } }] : []), []);
     const current = build(readExtension(db, base + hour, now).events);

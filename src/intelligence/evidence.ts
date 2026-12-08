@@ -21,11 +21,11 @@ export const evidenceFields = {
   size: { text: ["language"], numbers: ["lines", "files"] },
   coverage: { text: ["category"], numbers: ["covered", "total"] },
   test: { text: ["category", "outcome", "session"], numbers: ["passed", "failed", "skipped", "duration"] },
-  dependency: { text: ["category", "target", "outcome"], numbers: [] },
-  dependencyScan: { text: [], numbers: [] },
+  dependency: { text: ["category", "target", "outcome", "snapshot"], numbers: [] },
+  dependencyScan: { text: ["snapshot"], numbers: [] },
   advisoryScan: { text: [], numbers: ["count"] },
   vulnerability: { text: ["category", "target", "outcome"], numbers: [] },
-  edge: { text: ["from", "target", "category"], numbers: [] },
+  edge: { text: ["from", "target", "category", "snapshot"], numbers: [] },
 } as const;
 
 export type EvidenceKind = keyof typeof evidenceFields;

@@ -171,9 +171,13 @@ function latest<K extends "size" | "coverage" | "dependency" | "dependencyScan" 
   return rows.filter((event) => seen.get(event.repository) === event.at);
 }
 function latestDependencies<K extends "dependency" | "edge">(rows: readonly Evidence<K>[], at: number,
-  scans: ReadonlyMap<string | null, number>): Evidence<K>[] {
+  scans: ReadonlyMap<string | null, Evidence<"dependencyScan">>): Evidence<K>[] {
   return [...Map.groupBy(rows, (row) => row.source).values()].flatMap((sourceRows) => latest(sourceRows, at))
-    .filter((row) => row.source !== "github" || row.at >= (scans.get(row.repository) ?? 0));
+    .filter((row) => {
+      const scan = row.source === "github" ? scans.get(row.repository) : undefined;
+      const snapshot = "snapshot" in row.text ? row.text.snapshot : undefined;
+      return !scan || row.at > scan.at || (row.at === scan.at && snapshot === scan.text.snapshot);
+    });
 }
 const qualityOf = (entries: readonly Coverage[], window: MetricWindow, scope: readonly string[], historyFrom: number | null) =>
   entries.length > 0 && (historyFrom === null || window.fromMs >= historyFrom) &&
@@ -606,7 +610,7 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
       churn: entries.reduce((total, entry) => total + (entry.numbers.additions ?? 0) + (entry.numbers.deletions ?? 0), 0) };
   }).sort((a, b) => b.changes - a.changes || b.churn - a.churn);
   const dependencyScans = new Map(latest(of("dependencyScan").filter((scan) => scan.source === "github"), query.window.toMs)
-    .map((scan) => [scan.repository, scan.at]));
+    .map((scan) => [scan.repository, scan]));
   return {
     hosted, localAnalysis: false as boolean, window: query.window, previous: query.previous, sync: facts.collector.sync, historyFrom,
     catalog, values, coverage: cover, repositories: [...repoLabels].map(([key, label]) => ({ key, label, counts: byRepo.get(key) ?? [0, 0, 0, 0] })),
