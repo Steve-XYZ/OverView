@@ -333,6 +333,18 @@ test("the annual review aligns its controls and preserves monthly evidence and e
   await expect(year).toBeFocused();
 });
 
+test("annual navigation uses the public snapshot date when the browser is in a later year", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2027-01-03T17:00:00Z"));
+  await page.goto(`${origin}/preview#view=overview&days=30`);
+  await expect(page.locator("main")).toHaveAttribute("aria-busy", "false");
+  const response = page.waitForResponse((entry) => entry.url().includes("/api/preview?") && entry.url().includes("view=wrapped"));
+  await page.getByRole("link", { name: "Year in review" }).click();
+  expect((await response).status()).toBe(200);
+  await expect(page.getByRole("combobox", { name: "Calendar year" })).toHaveValue("2026");
+  await expect(page.getByLabel("From", { exact: true })).toHaveValue("2026-01-01");
+  await expect(page.getByLabel("Through", { exact: true })).toHaveValue("2026-12-08");
+});
+
 test("secondary views keep related charts and evidence within their sections", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 1000 });
   await page.emulateMedia({ reducedMotion: "reduce" });

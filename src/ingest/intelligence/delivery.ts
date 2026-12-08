@@ -1,4 +1,5 @@
 import type { PullRequestRecord } from "../../domain/types.ts";
+import { MS_PER_DAY } from "../../domain/time.ts";
 import { num, record, str, timestamp, type Coverage, type Evidence } from "../../intelligence/evidence.ts";
 import { opaque } from "../../intelligence/redaction.ts";
 import type { Db } from "../../store/db.ts";
@@ -6,7 +7,8 @@ import { storeEvidence } from "../../store/intelligence.ts";
 import { runOrThrow } from "../exec.ts";
 
 type Read = (endpoint: string) => Promise<unknown[]>;
-const DAY = 86_400_000;
+// GitHub permits reruns for 30 days. Allow another 35 days for a run to leave the queue.
+const rerunLookback = (30 + 35) * MS_PER_DAY;
 export const githubPages: Read = async (endpoint) => {
   const select = 'if type == "array" then .[] elif .workflow_runs then .workflow_runs[] elif .jobs then .jobs[] else . end | @base64';
   const raw = await runOrThrow("gh", ["api", "--paginate", "--jq", select, endpoint], { timeoutMs: 80_000 });
@@ -37,33 +39,51 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
   const common = { source: "github" as const, repository };
   await scan("ci", async () => {
     const events: Evidence[] = [];
-    const previous = new Map(db.prepare("SELECT id, record FROM intelligence_event WHERE kind='ci' AND repository=?")
+    const previous = new Map(db.prepare("SELECT id, record FROM intelligence_event WHERE source='github' AND kind='ci' AND repository=?")
       .all(repository).map((entry) => [entry.id, JSON.parse(String(entry.record)) as Evidence<"ci">]));
+    const seen = new Set<number>();
     async function window(from: number, to: number): Promise<boolean> {
       const filter = encodeURIComponent(`${new Date(from).toISOString()}..${new Date(to).toISOString()}`);
       const runs = await read(`${prefix}/actions/runs?created=${filter}&per_page=100`);
-      if (runs.length >= 1000 && to - from > DAY) {
+      if (runs.length >= 1000 && to - from > MS_PER_DAY) {
         const middle = Math.floor((from + to) / 2);
         const left = await window(from, middle);
         const right = await window(middle + 1, to);
         return left && right;
       }
+      let complete = runs.length < 1000;
       for (const value of runs) {
         const run = record(value);
         const runId = num(run.id);
         const opened = timestamp(run.created_at);
         const attempt = num(run.run_attempt);
-        if (runId === undefined || opened === undefined || attempt === undefined || attempt > 100) continue;
+        if (runId === undefined || opened === undefined || attempt === undefined || !Number.isInteger(attempt) || attempt < 1 || attempt > 100) {
+          complete = false;
+          continue;
+        }
+        if (seen.has(runId)) continue;
+        seen.add(runId);
+        if (opened < since && (attempt === 1 || (timestamp(run.updated_at) ?? observedThrough) < since)) continue;
         const versions = [run];
         for (let n = 1; n < attempt; n++) {
-          try { versions.push(record((await read(`${prefix}/actions/runs/${runId}/attempts/${n}`))[0])); }
-          catch { warnings.push(`Some reruns could not be read for ${slug}.`); break; }
+          if (n === 1 && opened < since) continue;
+          const known = previous.get(`${slug}:run:${runId}:${n}`);
+          const correctlyDated = known && (n === 1 || known.at === known.numbers.startedAt);
+          if (correctlyDated && (known.at < since || (known.numbers.finishedAt !== undefined && known.numbers.executionStartedAt !== undefined))) continue;
+          try {
+            const version = record((await read(`${prefix}/actions/runs/${runId}/attempts/${n}`))[0]);
+            if (version.run_attempt === n) versions.push(version);
+            else complete = false;
+          } catch { complete = false; }
         }
         for (const version of versions) {
           const sequence = num(version.run_attempt);
           const conclusion = str(version.conclusion);
           const start = timestamp(version.run_started_at);
           if (sequence === undefined || version.status !== "completed" || !conclusion) continue;
+          const at = sequence === 1 ? opened : start;
+          if (at === undefined) { complete = false; continue; }
+          if (at < since || at > observedThrough) continue;
           const id = `${slug}:run:${runId}:${sequence}`;
           const cached = previous.get(id);
           let finishedAt = cached?.numbers.finishedAt;
@@ -80,15 +100,16 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
               }
             }
           } catch { /* Job metadata requires separate permission on some repositories. */ }
-          events.push({ ...common, id, kind: "ci", at: sequence === 1 ? opened : start ?? opened,
+          events.push({ ...common, id, kind: "ci", at,
             label: str(version.name)?.slice(0, 512) ?? "Workflow attempt", url: url(version.html_url),
             text: { conclusion }, numbers: { attempt: sequence, ...(start === undefined ? {} : { startedAt: start }),
               ...(executionStartedAt === undefined ? {} : { executionStartedAt }), ...(finishedAt === undefined ? {} : { finishedAt }) } });
         }
       }
-      return runs.length < 1000 && warnings.length === 0;
+      return complete;
     }
-    const complete = await window(since, observedThrough);
+    const complete = await window(Math.max(0, since - rerunLookback), observedThrough);
+    if (!complete) warnings.push(`GitHub returned incomplete workflow attempt history for ${slug}.`);
     return { events, complete };
   });
   await scan("release", async () => {
@@ -113,28 +134,49 @@ export async function collectDelivery(db: Db, repository: string, slug: string, 
   });
   await scan("deployment", async () => {
     const events: Evidence[] = [];
+    const known = new Map(db.prepare(`SELECT id, record FROM intelligence_event
+      WHERE source='github' AND kind='deployment' AND repository=?`).all(repository)
+      .map((entry) => [String(entry.id), JSON.parse(String(entry.record)) as Evidence<"deployment">]));
+    const cacheKey = `deployment-history:${repository}`;
+    const cursor = db.prepare("SELECT state FROM intelligence_cursor WHERE source='github' AND file=?").get(cacheKey);
+    const olderSuccesses = record(JSON.parse(String(cursor?.state ?? "{}")));
+    const retained = new Map<string, number>();
     const deployments = await read(`${prefix}/deployments?per_page=100`);
     for (const value of deployments) {
       const deployment = record(value);
-      const id = num(deployment.id);
-      if (id === undefined || deployment.production_environment !== true || (timestamp(deployment.created_at) ?? 0) < since) continue;
-      const statuses = await read(`${prefix}/deployments/${id}/statuses?per_page=100`);
-      const success = statuses.map(record).filter((status) => status.state === "success")
-        .map((status) => timestamp(status.created_at)).filter((at): at is number => at !== undefined).sort((a, b) => a - b)[0];
-      if (success === undefined) continue;
+      const deploymentId = num(deployment.id);
+      if (deploymentId === undefined || deployment.production_environment !== true) continue;
+      const id = `${slug}:deployment:${deploymentId}`;
+      const existing = known.get(id);
+      let success = existing?.at ?? timestamp(olderSuccesses[id]);
+      if (success === undefined) {
+        const statuses = await read(`${prefix}/deployments/${deploymentId}/statuses?per_page=100`);
+        for (const value of statuses) {
+          const status = record(value);
+          const at = timestamp(status.created_at);
+          if (status.state === "success" && at !== undefined && (success === undefined || at < success)) success = at;
+        }
+      }
+      if (success === undefined || success > observedThrough) continue;
+      if (success < since) {
+        if (!existing) retained.set(id, success);
+        continue;
+      }
       const sha = str(deployment.sha);
-      let committedAt: number | undefined;
-      if (sha && /^[a-f\d]{40}$/i.test(sha)) {
+      let committedAt = existing?.numbers.committedAt;
+      if (committedAt === undefined && sha && /^[a-f\d]{40}$/i.test(sha)) {
         try {
           const commit = record(record((await read(`${prefix}/commits/${sha}`))[0]).commit);
           committedAt = timestamp(record(commit.committer).date);
         } catch { /* The deployment itself remains verifiable without a commit timestamp. */ }
       }
-      events.push({ ...common, id: `${slug}:deployment:${id}`, kind: "deployment", at: success,
+      events.push({ ...common, id, kind: "deployment", at: success,
         label: "Production deployment", url: `https://github.com/${slug}/deployments`,
         text: { environment: "production", ...(sha === undefined ? {} : { sha }) },
         numbers: committedAt === undefined ? {} : { committedAt } });
     }
+    db.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('github', ?, 0, '', ?)
+      ON CONFLICT(source, file) DO UPDATE SET state=excluded.state`).run(cacheKey, JSON.stringify(Object.fromEntries(retained)));
     return { events, complete: false };
   });
   await scan("pull", async () => {

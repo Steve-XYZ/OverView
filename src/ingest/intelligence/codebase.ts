@@ -1,5 +1,6 @@
 import { join, relative, isAbsolute } from "node:path";
 import type { OverviewConfig, RepoConfig } from "../../config/config.ts";
+import { MS_PER_DAY } from "../../domain/time.ts";
 import type { RepositoryRecord } from "../../domain/types.ts";
 import { num, record, str, type Evidence } from "../../intelligence/evidence.ts";
 import { opaque } from "../../intelligence/redaction.ts";
@@ -11,6 +12,8 @@ import { createExcludeFilter } from "../paths.ts";
 export async function collectCodebase(db: Db, repo: RepoConfig, repository: RepositoryRecord,
   config: OverviewConfig, since: number): Promise<readonly string[]> {
   const observedThrough = Date.now();
+  // Rescans replace whole UTC day buckets, so scan from the start of the first day.
+  const scanStart = Math.floor(since / MS_PER_DAY) * MS_PER_DAY;
   const through = new Date(observedThrough).toISOString().slice(0, 10);
   const common = { source: "codebase" as const, repository: repository.key, url: null };
   const warnings: string[] = [];
@@ -21,14 +24,14 @@ export async function collectCodebase(db: Db, repo: RepoConfig, repository: Repo
   try {
     const ref = repository.headSha;
     if (!ref || !/^[a-f0-9]{40,64}$/i.test(ref)) throw new Error("No default branch head");
-    const stdout = await runOrThrow("git", ["log", "--since-as-filter=" + new Date(since).toISOString(),
+    const stdout = await runOrThrow("git", ["log", "--since-as-filter=" + new Date(scanStart).toISOString(),
       "--no-merges", "--no-ext-diff", "--no-textconv", "--format=%x1e%H%x00%cI", "--numstat", "--no-renames", "-z", ref, "--"], query);
     const events: Evidence<"file">[] = [];
     const buckets = new Map<string, { module: string; additions: number; deletions: number; changes: number; day: string }>();
     for (const block of stdout.split("\x1e")) {
       const fields = block.split("\0");
       const stamp = Date.parse(fields[1] ?? "");
-      if (!Number.isFinite(stamp) || stamp < since) continue;
+      if (!Number.isFinite(stamp) || stamp < scanStart || stamp > observedThrough) continue;
       const day = new Date(stamp).toISOString().slice(0, 10);
       const changed = new Set<string>();
       for (const field of fields.slice(2)) {
@@ -46,12 +49,11 @@ export async function collectCodebase(db: Db, repo: RepoConfig, repository: Repo
       }
     }
     for (const [key, { module, day, changes, additions, deletions }] of buckets) {
-      if (day === through && observedThrough < Date.parse(day)) continue;
-      events.push({ ...common, id: opaque(`${repository.key}:${key}`), kind: "file", at: Math.max(since, Date.parse(day)),
+      events.push({ ...common, id: opaque(`${repository.key}:${key}`), kind: "file", at: Date.parse(day),
         label: module, text: { module }, numbers: { changes, additions, deletions } });
     }
     storeEvidence(db, events, [{ source: "codebase", kind: "file", repository: repository.key,
-      from: since, through: observedThrough, status: "partial" }]);
+      from: scanStart, through: observedThrough, status: "partial" }]);
   } catch {
     warnings.push(`Git module history could not be analyzed for ${repository.slug ?? "a local checkout"}.`);
   }

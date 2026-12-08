@@ -36,6 +36,8 @@ export async function collectDependencies(db: Db, repository: string, slug: stri
       events.push({ ...common, id: snapshot("edge", `${edge.spdxElementId}:${edge.relatedSpdxElement}`),
         kind: "edge", label: "Package dependency", text: { from, target, category: "spdx" }, numbers: {} });
     }
+    events.push({ ...common, id: snapshot("dependencyScan", "complete"), kind: "dependencyScan",
+      label: "GitHub SPDX dependency snapshot", text: {}, numbers: {} });
     storeEvidence(db, events, [{ source: "github", kind: "dependency", repository, from: at, through: at, status: "complete" }]);
   } catch {
     warnings.push(`GitHub dependency inventory unavailable for ${slug}.`);

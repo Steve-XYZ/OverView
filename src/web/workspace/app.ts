@@ -848,10 +848,7 @@ function renderNavigation(): void {
     query.set("view", view);
     for (const field of ["page", "session", "metric", "day", "kind", "hour", "weekday"]) query.delete(field);
     if (view === "wrapped" && active !== "wrapped") {
-      const today = workspaceToday();
-      query.set("from", today.slice(0, 4) + "-01-01");
-      query.set("to", today);
-      query.delete("days");
+      for (const field of ["from", "to", "days"]) query.delete(field);
     }
     link.href = `#${query}`;
     if (active === view) link.setAttribute("aria-current", "page");
@@ -873,10 +870,11 @@ function renderFilters(data?: Analytics): void {
   const filters = byId<HTMLFormElement>("filters");
   const focused = filters.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.filter : undefined;
   const ranges = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]] as const;
+  const selectedPreset = params.get("days") ?? (active === "wrapped" ? null : defaultDays);
   const segmented = node("div", "segmented", ...ranges.map(([days, label]) => {
     const control = button(label, () => navigate({ days, from: null, to: null, page: null, day: null }), "");
     control.dataset.filter = `days-${days}`;
-    control.setAttribute("aria-pressed", String(!params.has("from") && (params.get("days") ?? defaultDays) === days));
+    control.setAttribute("aria-pressed", String(!params.has("from") && selectedPreset === days));
     return control;
   }));
   segmented.setAttribute("role", "group");

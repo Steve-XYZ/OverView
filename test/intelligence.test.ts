@@ -1,17 +1,20 @@
 import { strict as assert } from "node:assert";
-import { chmod, mkdtemp, mkdir, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { defaultConfig } from "../src/config/config.ts";
 import type { LedgerFacts } from "../src/domain/facts.ts";
+import { MS_PER_DAY } from "../src/domain/time.ts";
 import { analyticsQuery, buildAnalytics } from "../src/intelligence/analytics.ts";
 import { isEvidence, type Evidence } from "../src/intelligence/evidence.ts";
 import { askLocalModel } from "../src/intelligence/interpret.ts";
+import { opaque, publishExtension } from "../src/intelligence/redaction.ts";
 import { renderReport, evidenceCsv } from "../src/intelligence/reports.ts";
-import { resolveExecutable } from "../src/ingest/exec.ts";
+import { resolveExecutable, runOrThrow } from "../src/ingest/exec.ts";
 import { collectAgents, geminiRecord } from "../src/ingest/intelligence/agents.ts";
+import { collectCodebase } from "../src/ingest/intelligence/codebase.ts";
 import { collectLinearHistory } from "../src/ingest/intelligence/linear.ts";
 import { collectDependencies } from "../src/ingest/intelligence/dependencies.ts";
 import { collectDelivery } from "../src/ingest/intelligence/delivery.ts";
@@ -20,7 +23,7 @@ import { buildLedgerPublication, buildPublication, decodePublicationBody, isLedg
 import { MIGRATIONS } from "../src/store/schema.ts";
 import { openDatabase } from "../src/store/db.ts";
 import { readExtension, storeEvidence } from "../src/store/intelligence.ts";
-import { commit, IDENTITY, linearIssue, seedDatabase, writeAll } from "./helpers/seed.ts";
+import { commit, IDENTITY, linearIssue, REPOSITORY, seedDatabase, writeAll } from "./helpers/seed.ts";
 
 const now = Date.parse("2026-09-30T19:00:00Z");
 const base = Date.parse("2026-09-29T00:00:00Z");
@@ -201,8 +204,15 @@ test("reads sanitized native records from Codex, Claude Code, OpenCode, and T3 C
     put.run("t3-1", "te1", "thread.created", JSON.stringify({ worktreePath: "/private", title: "SECRET" }), ts, "{}");
     put.run("t3-1", "te2", "provider-turn.updated", JSON.stringify({ id: "turn-1", model: "gpt-5",
       startedAt: ts, completedAt: new Date(base + 200).toISOString(), turnTokenUsage: { inputTokens: 140, outputTokens: 21 } }), ts, '{"driver":"codex"}');
+    put.run("t3-1", "te3", "provider-turn.updated", JSON.stringify({ id: "duplicate", model: "gpt-5",
+      nativeThreadRef: { id: "codex-1" }, completedAt: ts, turnTokenUsage: { inputTokens: 100, outputTokens: 25 } }), ts, '{"driver":"codex"}');
     t3db.close();
-    const config = { ...defaultConfig(), intelligence: { agents: { codex, claude, opencode: open, t3 } } };
+    const config = { ...defaultConfig(), intelligence: { agents: { codex, claude, opencode: open, t3 }, publish: ["agents"] as const } };
+    assert.deepEqual(await collectAgents(db, { ...config, intelligence: { agents: { t3 } } }), []);
+    const t3Snapshot = readExtension(db, 0, now);
+    assert.equal(t3Snapshot.events.filter((item) => item.kind === "turn").length, 2);
+    // A collector upgraded from the old format still has the duplicate without the reference.
+    db.exec(`UPDATE intelligence_event SET record = json_remove(record, '$.text.nativeSession') WHERE source = 't3' AND kind = 'turn'`);
     assert.deepEqual(await collectAgents(db, config), []);
     assert.deepEqual(await collectAgents(db, config), []);
     const records = readExtension(db, 0, now).events;
@@ -211,9 +221,53 @@ test("reads sanitized native records from Codex, Claude Code, OpenCode, and T3 C
     assert.equal(turns.length, 4);
     assert.equal(turns.find((turn) => turn.source === "claude")?.numbers.input, 29);
     assert.equal(turns.find((turn) => turn.source === "opencode")?.numbers.estimatedUsd, 0.03);
+    assert.deepEqual(turns.filter((turn) => turn.source === "t3").map((turn) => turn.numbers.input), [140]);
+    const redact = (extension: ReturnType<typeof readExtension>) => publishExtension(extension, config,
+      (key) => ({ key, redacted: false }), new Set());
+    const publishedT3 = redact(t3Snapshot).events;
+    const publishedNative = redact(readExtension(db, 0, now)).events.filter((item) => item.source === "codex");
+    const mirror = build([...publishedT3, ...publishedNative], new URLSearchParams("days=7"), true);
+    assert.equal(mirror.values.turns?.value, 2);
+    assert.doesNotMatch(JSON.stringify(publishedT3), /codex-1|nativeThreadRef/);
     assert.ok(!JSON.stringify(records).includes("SECRET"));
     assert.ok(!JSON.stringify(records).includes("/private"));
   } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test("OpenCode replays the legacy mixed cursor and advances messages and parts independently", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-opencode-cursors-"));
+  const path = join(dir, "opencode.db");
+  const db = openDatabase(":memory:");
+  const provider = new DatabaseSync(path);
+  try {
+    provider.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE session_v2(id, parent_id, directory, time_created, time_updated);
+      CREATE TABLE session_message(id, session_id, type, time_created, time_updated, data);
+      CREATE TABLE session_part(message_id, ordinal, session_id, type, time_created, time_updated, data);`);
+    provider.prepare("INSERT INTO session_v2 VALUES ('active', NULL, '/private', ?, ?)").run(base, base + 900);
+    const message = provider.prepare("INSERT INTO session_message VALUES (?, 'active', 'assistant', ?, ?, ?)");
+    const part = provider.prepare("INSERT INTO session_part VALUES (?, 0, 'active', 'tool', ?, ?, ?)");
+    const tool = JSON.stringify({ tool: "read", state: { status: "completed" } });
+    message.run("legacy-missed-message", base + 100, base + 100, '{"tokens":{"input":100}}');
+    part.run("older-part", base + 900, base + 900, tool);
+    const key = opaque(provider.location() ?? path);
+    db.prepare("INSERT INTO intelligence_cursor VALUES ('opencode', ?, ?, '', '{}')").run(key, base + 900);
+    const config = { ...defaultConfig(), intelligence: { agents: { opencode: path } } };
+    assert.deepEqual(await collectAgents(db, config), []);
+    const position = db.prepare("SELECT position FROM intelligence_cursor WHERE source='opencode' AND file=?");
+    assert.equal(position.get(`${key}:messages`)?.position, base + 100);
+    assert.equal(position.get(`${key}:parts`)?.position, base + 900);
+
+    message.run("late-message", base + 400, base + 400, '{"tokens":{"input":33}}');
+    part.run("newer-part", base + 1000, base + 1000, tool);
+    assert.deepEqual(await collectAgents(db, config), []);
+    assert.deepEqual(await collectAgents(db, config), []);
+    const records = readExtension(db, base, now).events;
+    assert.deepEqual(records.filter((item) => item.kind === "turn").sort((a, b) => a.at - b.at).map((item) => item.numbers.input), [100, 33]);
+    assert.equal(records.filter((item) => item.kind === "tool").length, 2);
+    assert.equal(position.get(`${key}:messages`)?.position, base + 400);
+    assert.equal(position.get(`${key}:parts`)?.position, base + 1000);
+  } finally { provider.close(); db.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test("GitHub REST delivery adapter keeps a CI rerun but requires confirmed production success", async () => {
@@ -235,6 +289,58 @@ test("GitHub REST delivery adapter keeps a CI rerun but requires confirmed produ
     assert.equal(build(events).values.ciDuration?.value, 1);
     assert.equal(events.filter((entry) => entry.kind === "deployment").length, 1);
     assert.equal(events.filter((entry) => entry.kind === "release").length, 1);
+  } finally { db.close(); }
+});
+
+test("delivery collection reaches older runs and deployments whose attempts or first success fall inside the window", async () => {
+  const db = openDatabase(":memory:");
+  const iso = (at: number) => new Date(at).toISOString();
+  const older = iso(base - 32 * MS_PER_DAY);
+  const recent = iso(base + hour);
+  const later = iso(base + 2 * hour);
+  const requests: string[] = [];
+  const read = async (endpoint: string): Promise<unknown[]> => {
+    requests.push(endpoint);
+    if (endpoint.includes("/jobs?")) return [{ started_at: recent, completed_at: later, conclusion: "success" }];
+    if (endpoint.endsWith("/actions/runs/90/attempts/1")) {
+      return [{ run_started_at: older, run_attempt: 1, status: "completed", conclusion: "failure" }];
+    }
+    if (endpoint.endsWith("/actions/runs/90/attempts/2")) {
+      return [{ run_started_at: recent, run_attempt: 2, status: "completed", conclusion: "failure" }];
+    }
+    if (endpoint.includes("/actions/runs?")) {
+      const created = new URL(`https://api.github.com/${endpoint}`).searchParams.get("created");
+      assert.ok(created);
+      const from = Date.parse(created.split("..")[0]!);
+      const rows = [{ id: 91, created_at: iso(base), run_started_at: recent, run_attempt: 1, status: "completed", conclusion: "success" }];
+      return from <= Date.parse(older)
+        ? [...rows, { id: 90, created_at: older, updated_at: later, run_started_at: later, run_attempt: 3, status: "completed", conclusion: "success" }]
+        : rows;
+    }
+    if (endpoint.includes("/deployments?")) return [51, 52, 53].map((id) => ({ id, production_environment: true, created_at: older }));
+    if (endpoint.includes("/deployments/51/statuses")) return [{ state: "success", created_at: recent }];
+    if (endpoint.includes("/deployments/52/statuses")) return [recent, older].map((created_at) => ({ state: "success", created_at }));
+    if (endpoint.includes("/deployments/53/statuses")) return [{ state: "pending", created_at: recent }];
+    return [];
+  };
+  try {
+    storeEvidence(db, [event({ kind: "ci", source: "github", id: "acme/service:run:90:2", at: Date.parse(older),
+      text: { conclusion: "failure" }, numbers: { attempt: 2, executionStartedAt: base + hour, finishedAt: base + hour * 2 } })]);
+    assert.deepEqual(await collectDelivery(db, repo, "acme/service", [], "dev", base, read), []);
+    const events = readExtension(db, base, now).events;
+    assert.deepEqual(events.filter((entry) => entry.kind === "ci").map((entry) => [entry.id, entry.at]).sort(), [
+      ["acme/service:run:90:2", base + hour], ["acme/service:run:90:3", base + 2 * hour], ["acme/service:run:91:1", base],
+    ]);
+    assert.equal(build(events).values.ciQueue?.value, 1);
+    assert.deepEqual(events.filter((entry) => entry.kind === "deployment").map((entry) => [entry.id, entry.at]), [["acme/service:deployment:51", base + hour]]);
+    assert.ok(!requests.some((url) => url.includes("/actions/runs/90/attempts/1")));
+
+    requests.length = 0;
+    await collectDelivery(db, repo, "acme/service", [], "dev", base, read);
+    assert.ok(!requests.some((url) => url.includes("/deployments/51/statuses") || url.includes("/deployments/52/statuses")));
+    await collectDelivery(db, repo, "acme/service", [], "dev", Date.parse(older), read);
+    const extended = readExtension(db, 0, now).events;
+    assert.equal(extended.find((entry) => entry.id === "acme/service:deployment:52")?.at, Date.parse(older));
   } finally { db.close(); }
 });
 
@@ -332,6 +438,66 @@ test("collects an SPDX dependency graph and distinguishes a verified empty advis
   } finally { db.close(); }
 });
 
+test("an empty SPDX snapshot clears GitHub inventory and edges while preserving prior history and imported edges", async (context) => {
+  const db = openDatabase(":memory:");
+  let observedAt = base - MS_PER_DAY;
+  context.mock.method(Date, "now", () => observedAt);
+  const graph = {
+    packages: [{ SPDXID: "a", name: "service" }, { SPDXID: "b", name: "library" }],
+    relationships: [{ spdxElementId: "a", relatedSpdxElement: "b", relationshipType: "DEPENDS_ON" }],
+  };
+  try {
+    storeEvidence(db, [event({ kind: "edge", id: "imported-edge", at: base - MS_PER_DAY * 2, text: { from: "api", target: "database" } })]);
+    assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) => url.endsWith("/sbom") ? [{ sbom: graph }] : []), []);
+    observedAt += 1;
+    const problem = await collectDependencies(db, repo, "acme/service", async (url) => {
+      if (url.endsWith("/sbom")) throw new Error("temporarily unavailable");
+      return [];
+    });
+    assert.equal(problem.length, 1);
+    assert.equal(build(readExtension(db, base, now).events).code.edges.length, 2);
+
+    observedAt = base;
+    assert.deepEqual(await collectDependencies(db, repo, "acme/service", async (url) =>
+      url.endsWith("/sbom") ? [{ sbom: { packages: [], relationships: [] } }] : []), []);
+    const current = build(readExtension(db, base + hour, now).events);
+    assert.deepEqual(current.code.dependencies, []);
+    assert.deepEqual(current.code.edges.map((edge) => edge.id), ["imported-edge"]);
+    const historical = build(readExtension(db, base - MS_PER_DAY, base - 1).events,
+      new URLSearchParams("from=2026-09-28&to=2026-09-28"));
+    assert.equal(historical.code.dependencies.length, 2);
+    assert.ok(historical.code.edges.some((edge) => edge.text.target === "library"));
+  } finally { db.close(); }
+});
+
+test("module churn refreshes an entire UTC bucket when the sync starts mid-day", async () => {
+  const checkout = await mkdtemp(join(tmpdir(), "overview-module-churn-"));
+  const db = openDatabase(":memory:");
+  try {
+    await runOrThrow("git", ["init", "-q"], { cwd: checkout });
+    await mkdir(join(checkout, "src"));
+    const module = join(checkout, "src", "main.ts");
+    for (const [index, time] of [base + 9 * hour, base + 15 * hour].entries()) {
+      const date = new Date(time).toISOString();
+      await writeFile(module, index === 0 ? "const morning = 1;\n" : "const morning = 1;\nconst afternoon = 2;\n");
+      await runOrThrow("git", ["add", "src/main.ts"], { cwd: checkout });
+      await runOrThrow("git", ["-c", "user.name=OverView", "-c", "user.email=overview@example.test",
+        "-c", "commit.gpgsign=false", "commit", "-qm", `Commit ${index + 1}`], {
+        cwd: checkout, env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+      });
+    }
+    const headSha = (await runOrThrow("git", ["rev-parse", "HEAD"], { cwd: checkout })).trim();
+    const repository = { ...REPOSITORY, key: repo, localPath: checkout, headSha };
+    for (const earliest of [base, base + 12 * hour]) {
+      await collectCodebase(db, { path: checkout }, repository, defaultConfig(), earliest);
+      const buckets = readExtension(db, base, now).events.filter((event) => event.kind === "file" && event.numbers.changes !== undefined);
+      assert.equal(buckets.length, 1);
+      assert.equal(buckets[0]?.at, base);
+      assert.deepEqual(buckets[0]?.numbers, { changes: 2, additions: 2, deletions: 0 });
+    }
+  } finally { db.close(); await rm(checkout, { recursive: true, force: true }); }
+});
+
 test("projects Gemini CLI usage without retaining conversation or tool arguments", () => {
   const state = {};
   const scope = () => repo;
@@ -387,8 +553,25 @@ test("resolves collector tools outside a checkout from absolute PATH entries", a
     const filename = join(tools, name);
     await writeFile(join(checkout, name), "", { mode: 0o700 });
     await writeFile(filename, "", { mode: 0o700 });
-    assert.equal(resolveExecutable("scan", { PATH: [".", checkout, tools].join(delimiter) }, checkout), await realpath(filename));
+    assert.equal(resolveExecutable("scan", { PATH: [".", checkout, tools].join(delimiter) }, checkout).path, await realpath(filename));
     assert.throws(() => resolveExecutable("scan", { PATH: [".", checkout].join(delimiter) }, checkout), /absolute PATH/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("uses a validated executable with the invocation name of a PATH shim", { skip: process.platform === "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "overview-command-shim-"));
+  const checkout = join(root, "checkout");
+  const installed = join(root, "installed");
+  try {
+    await mkdir(checkout);
+    await mkdir(installed);
+    const shim = join(installed, "gh");
+    await symlink(process.execPath, shim);
+    const env = { PATH: installed };
+    const invocationPath = join(await realpath(installed), "gh");
+    assert.deepEqual(resolveExecutable("gh", env, checkout), { path: await realpath(process.execPath), invocation: invocationPath });
+    const invocation = await runOrThrow("gh", ["-p", "process.argv0"], { cwd: checkout, env });
+    assert.equal(invocation.trim(), invocationPath);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

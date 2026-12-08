@@ -43,7 +43,8 @@ export async function run(
     const env = Object.fromEntries(Object.entries(originalEnv).filter(([key]) => key.toUpperCase() !== "PATH"));
     env.PATH = directories.join(delimiter);
     const executable = resolveExecutable(command, env, workingDirectory, options.cwd !== undefined);
-    const child = spawn(executable, [...args], {
+    const child = spawn(executable.path, [...args], {
+      argv0: executable.invocation,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       env,
       stdio: ["pipe", "pipe", "pipe"],
@@ -77,21 +78,24 @@ export async function run(
   });
 }
 
-/** Run a command, throwing `CommandError` on a non-zero exit. */
-export function resolveExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories = true): string {
-  if (isAbsolute(command)) return command;
+/** Validate the resolved file and keep the invocation path for multicall binaries. */
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories = true): {
+  path: string; invocation: string;
+} {
+  if (isAbsolute(command)) return { path: command, invocation: command };
   const suffixes = process.platform === "win32" ? [".exe", ".com", ""] : [""];
   const checkout = realpathSync(cwd);
   for (const folder of executableDirectories(env, cwd, excludeSubdirectories)) {
     for (const suffix of suffixes) {
       try {
-        const candidate = realpathSync(join(folder, command + suffix));
+        const invocation = join(folder, command + suffix);
+        const candidate = realpathSync(invocation);
         const inside = relative(checkout, candidate);
         const outside = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
         if (excludeSubdirectories ? !outside : !outside && !inside.includes(sep)) continue;
         if (!statSync(candidate).isFile()) continue;
         accessSync(candidate, constants.X_OK);
-        return candidate;
+        return { path: candidate, invocation };
       } catch { /* This PATH entry has no runnable command of this name. */ }
     }
   }
@@ -114,6 +118,7 @@ function executableDirectories(env: NodeJS.ProcessEnv, cwd: string, excludeSubdi
   });
 }
 
+/** Run a command, throwing `CommandError` on a non-zero exit. */
 export async function runOrThrow(
   command: string,
   args: readonly string[],

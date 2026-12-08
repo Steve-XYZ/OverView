@@ -2,8 +2,13 @@ import type { Db } from "./db.ts";
 import { transaction } from "./db.ts";
 import { isEvidence, type Coverage, type Evidence, type Extension, type Project } from "../intelligence/evidence.ts";
 
-export function storeEvidence(db: Db, events: readonly Evidence[], coverage: readonly Coverage[] = []): void {
+export function storeEvidence(db: Db, events: readonly Evidence[], coverage: readonly Coverage[] = [],
+  superseded: readonly Pick<Evidence, "source" | "kind" | "id">[] = []): void {
   transaction(db, () => {
+    if (superseded.length) {
+      const remove = db.prepare("DELETE FROM intelligence_event WHERE source = ? AND kind = ? AND id = ?");
+      for (const key of superseded) remove.run(key.source, key.kind, key.id);
+    }
     const insert = db.prepare(`
       INSERT INTO intelligence_event (source, kind, id, repository, at, record)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -39,15 +44,16 @@ export function readExtension(db: Db, from: number, to: number, projects: readon
     SELECT record FROM intelligence_event e
     WHERE at < ? AND (
       kind IN ('pull','issue','deployment','remediation','incident')
-      OR (kind IN ('size','coverage','dependency','vulnerability','advisoryScan','edge') AND at = (
-        SELECT max(at) FROM intelligence_event WHERE kind = e.kind AND repository IS e.repository AND at < ?
+      OR (kind IN ('size','coverage','dependency','dependencyScan','vulnerability','advisoryScan','edge') AND at = (
+        SELECT max(at) FROM intelligence_event WHERE kind = e.kind AND repository IS e.repository AND source = e.source AND at < ?
       ))
       OR (kind = 'session' AND (
         json_extract(record, '$.numbers.finishedAt') >= ?
         OR id IN (SELECT json_extract(record, '$.text.session') FROM intelligence_event WHERE at BETWEEN ? AND ?)
+        OR id IN (SELECT json_extract(record, '$.text.nativeSession') FROM intelligence_event WHERE kind = 'turn' AND at BETWEEN ? AND ?)
       ))
     )
-  `).all(from, to, from, from, from, from, to);
+  `).all(from, to, from, from, from, from, to, from, to);
   return {
     events: rows.map((row) => JSON.parse(String(row.record)) as Evidence),
     coverage: db.prepare("SELECT record FROM intelligence_coverage ORDER BY source, kind, repository").all()

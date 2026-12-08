@@ -7,7 +7,7 @@ import { boundedLines } from "./lines.ts";
 import type { OverviewConfig } from "../../config/config.ts";
 import { num, record, str, timestamp, type Evidence, type EvidenceSource } from "../../intelligence/evidence.ts";
 import { opaque } from "../../intelligence/redaction.ts";
-import type { Db } from "../../store/db.ts";
+import { transaction, type Db } from "../../store/db.ts";
 import { storeEvidence } from "../../store/intelligence.ts";
 
 type Harness = Extract<EvidenceSource, "codex" | "claude" | "opencode" | "t3" | "gemini">;
@@ -316,16 +316,19 @@ function collectOpenCode(target: Db, db: DatabaseSync, scope: Scope,
   };
   const updated = target.prepare("SELECT position FROM intelligence_cursor WHERE source='opencode' AND file=?");
   const key = opaque(db.location() ?? "opencode");
-  const after = Number(updated.get(key)?.position ?? 0);
-  let watermark = after;
+  const messageKey = `${key}:messages`;
+  const partKey = `${key}:parts`;
+  // Replay once on upgrade rather than trusting a shared cursor that may have skipped rows.
+  let messageWatermark = Number(updated.get(messageKey)?.position ?? 0);
+  let partWatermark = Number(updated.get(partKey)?.position ?? 0);
   const messageQuery = v2 ? `SELECT id, session_id, type, time_created, time_updated, data FROM ${messages} WHERE time_updated >= ?`
     : `SELECT id, session_id, time_created, time_updated, data FROM ${messages} WHERE time_updated >= ?`;
-  for (const row of db.prepare(messageQuery).iterate(after)) {
+  for (const row of db.prepare(messageQuery).iterate(messageWatermark)) {
     const data = parse(row.data);
     const head = ids.get(String(row.session_id));
     const time = record(data.time);
     const at = timestamp(time.completed ?? row.time_created);
-    watermark = Math.max(watermark, Number(row.time_updated));
+    messageWatermark = Math.max(messageWatermark, timestamp(row.time_updated) ?? 0);
     if ((row.type ?? data.role) !== "assistant" || head === undefined || at === undefined) continue;
     const model = tags(data.modelID ?? record(data.model).id ?? record(data.model).modelID);
     const numbers = { ...usage(data.tokens, "opencode"), ...compact({
@@ -338,12 +341,12 @@ function collectOpenCode(target: Db, db: DatabaseSync, scope: Scope,
   }
   const partQuery = v2 ? `SELECT message_id || ':' || ordinal AS id, session_id, type, time_created, time_updated, data FROM ${parts} WHERE time_updated >= ?`
     : `SELECT id, session_id, time_created, time_updated, data FROM ${parts} WHERE time_updated >= ?`;
-  for (const row of db.prepare(partQuery).iterate(after)) {
+  for (const row of db.prepare(partQuery).iterate(partWatermark)) {
     const data = parse(row.data);
     const head = ids.get(String(row.session_id));
     const state = record(data.state);
     const time = record(state.time ?? data.time);
-    watermark = Math.max(watermark, Number(row.time_updated));
+    partWatermark = Math.max(partWatermark, timestamp(row.time_updated) ?? 0);
     const at = timestamp(time.start ?? row.time_created);
     if (!head || at === undefined) continue;
     const common = { id: idFor("opencode", String(row.id)), source: "opencode" as const, at, repository: head.repository, url: null };
@@ -353,8 +356,12 @@ function collectOpenCode(target: Db, db: DatabaseSync, scope: Scope,
     if ((row.type ?? data.type) === "compaction") push({ ...common, kind: "compaction", label: "Context compacted", text: { session: head.id }, numbers: {} });
   }
   storeEvidence(target, batch);
-  target.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('opencode', ?, ?, '', '{}')
-    ON CONFLICT(source, file) DO UPDATE SET position=excluded.position`).run(key, watermark);
+  transaction(target, () => {
+    const save = target.prepare(`INSERT INTO intelligence_cursor (source, file, position, fingerprint, state) VALUES ('opencode', ?, ?, '', '{}')
+      ON CONFLICT(source, file) DO UPDATE SET position=MAX(intelligence_cursor.position, excluded.position)`);
+    save.run(messageKey, messageWatermark);
+    save.run(partKey, partWatermark);
+  });
   return written;
 }
 
@@ -372,6 +379,7 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
   }
   const heads = new Map<string, SessionState>();
   const observed = new Map<string, Evidence>();
+  const superseded = new Set<string>();
   for (const row of db.prepare(`SELECT ${idColumn} AS thread, event_id, event_type, payload_json, occurred_at,
     ${v2 ? "metadata_json" : "driver"} AS meta FROM ${table} WHERE
     event_type IN ('thread.created','thread.metadata-updated','thread.pull-request-synced','provider-turn.updated',
@@ -407,10 +415,15 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
       const nativeRef = record(data.nativeThreadRef);
       const nativeId = str(nativeRef.id ?? nativeRef.value ?? nativeRef.threadId);
       const adapter = provider === "claudeCode" ? "claude" : provider;
-      if (nativeId && adapter && native.has(idFor(adapter as Harness, nativeId))) continue;
       const turnId = idFor("t3", str(data.id) ?? String(row.event_id));
+      const nativeSession = nativeId && (adapter === "claude" || adapter === "codex" || adapter === "opencode") ? idFor(adapter, nativeId) : undefined;
+      if (nativeSession && native.has(nativeSession)) {
+        superseded.add(turnId);
+        observed.delete(turnId);
+      }
+      if (superseded.has(turnId)) continue;
       observed.set(turnId, { id: turnId, kind: "turn", source: "t3", at, repository: head.repository ?? null, label: "Provider turn", url: null,
-        text: compact({ session: id, model, provider }),
+        text: compact({ session: id, nativeSession, model, provider }),
         numbers: { ...usage(data.turnTokenUsage ?? data.tokenUsage, "t3"), ...compact({ duration: elapsed(data.startedAt, data.completedAt) }) } });
     }
     if (row.event_type === "runtime-request.updated" && data.status === "resolved" &&
@@ -422,7 +435,8 @@ export function collectT3(target: Db, db: DatabaseSync, scope: Scope, native: Re
     }
   }
   const sessions = [...heads.values()].flatMap((head) => session("t3", head) ?? []);
-  storeEvidence(target, [...sessions, ...observed.values()]);
+  storeEvidence(target, [...sessions, ...observed.values()], [],
+    [...superseded].map((id) => ({ source: "t3", kind: "turn", id })));
   return sessions.length + observed.size;
 }
 
@@ -457,7 +471,12 @@ export async function collectAgents(db: Db, config: OverviewConfig): Promise<rea
       else {
         const input = new DatabaseSync(path, { readOnly: true });
         try {
-          if (source === "opencode") collectOpenCode(db, input, scope, config.intelligence?.tariffs);
+          if (source === "opencode") {
+            // Sessions, messages, and parts must come from one read snapshot.
+            input.exec("BEGIN");
+            collectOpenCode(db, input, scope, config.intelligence?.tariffs);
+            input.exec("COMMIT");
+          }
           else collectT3(db, input, scope, new Set(db.prepare(`SELECT id FROM intelligence_event WHERE kind='session'
             AND source IN ('codex','claude','opencode')`).all().map((row) => String(row.id))));
         } finally { input.close(); }

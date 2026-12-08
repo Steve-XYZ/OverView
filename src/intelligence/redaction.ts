@@ -7,14 +7,14 @@ const group = {
   pull: "delivery", issue: "delivery", reopen: "delivery", milestone: "delivery",
   session: "agents", turn: "agents", tool: "agents", intervention: "agents", compaction: "agents",
   skill: "agents", quota: "agents", attribution: "agents", file: "codebase", size: "codebase",
-  coverage: "codebase", test: "codebase", dependency: "codebase", advisoryScan: "codebase", vulnerability: "codebase", edge: "codebase",
+  coverage: "codebase", test: "codebase", dependency: "codebase", dependencyScan: "codebase", advisoryScan: "codebase", vulnerability: "codebase", edge: "codebase",
 } as const satisfies Record<EvidenceKind, string>;
 export function opaque(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 40);
 }
 const allowed = new Set([
   "conclusion", "environment", "classification", "outcome", "state", "harness", "model", "provider",
-  "machine", "session", "parent", "language", "pullRequest",
+  "machine", "session", "nativeSession", "parent", "language", "pullRequest",
 ]);
 const knownLabels = new Set(["planned", "remediation"]);
 const vocabulary = {
@@ -54,7 +54,7 @@ export function publishExtension(extension: Extension, config: OverviewConfig,
         return target === null ? [] : [[key, target]];
       }
       if (!allowed.has(key)) return [];
-      if (["session", "parent", "machine"].includes(key)) return [[key, opaque(value)]];
+      if (["session", "nativeSession", "parent", "machine"].includes(key)) return [[key, opaque(value)]];
       if (key === "model") return [[key, /^(?:gpt-[0-9]|o[134](?:-|$)|claude-[234]|gemini-[123])[a-z0-9.-]{0,65}$/i.test(value)
         ? value : `custom-${opaque(value).slice(0, 10)}`]];
       if (key === "language") return event.source === "codebase" && /^[a-zA-Z0-9+.# -]{1,40}$/.test(value) ? [[key, value]] : [];
@@ -62,7 +62,7 @@ export function publishExtension(extension: Extension, config: OverviewConfig,
       return tags?.includes(value) ? [[key, value]] : [];
     }));
     // Module graphs, package identifiers and file paths remain on the collector.
-    if (["edge", "dependency"].includes(event.kind)) continue;
+    if (["edge", "dependency", "dependencyScan"].includes(event.kind)) continue;
     if (event.kind === "file") text.module = `Module ${opaque(event.text.module ?? event.id).slice(0, 8)}`;
     // Hash SHAs into a separate deployment identity, keeping the lead-time join numeric.
     if (event.kind === "deployment" && event.text.sha) text.sha = opaque(event.text.sha);

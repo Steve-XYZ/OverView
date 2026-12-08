@@ -98,7 +98,8 @@ export function analyticsQuery(params: URLSearchParams, now: number, zone: strin
   const today = localDayKey(now, zone);
   const rawDays = Number(params.get("days") ?? 30);
   const days = Number.isInteger(rawDays) && rawDays >= 1 && rawDays <= 366 ? rawDays : 30;
-  const from = params.get("from") ?? addDaysToDayKey(today, -(days - 1));
+  const yearToDate = params.get("view") === "wrapped" && !params.has("days");
+  const from = params.get("from") ?? (yearToDate ? `${today.slice(0, 4)}-01-01` : addDaysToDayKey(today, -(days - 1)));
   const to = params.get("to") ?? today;
   if (params.has("from") !== params.has("to")) return null;
   try {
@@ -162,12 +163,17 @@ function reduce(metric: Metric, entries: readonly Observation[], days: number): 
   return sum;
 }
 
-function latest<K extends "size" | "coverage" | "dependency" | "vulnerability" | "edge" | "advisoryScan">(rows: readonly Evidence<K>[], at: number): Evidence<K>[] {
+function latest<K extends "size" | "coverage" | "dependency" | "dependencyScan" | "vulnerability" | "edge" | "advisoryScan">(rows: readonly Evidence<K>[], at: number): Evidence<K>[] {
   const seen = new Map<string | null, number>();
   for (const event of rows) {
     if (event.at <= at && event.at > (seen.get(event.repository) ?? -1)) seen.set(event.repository, event.at);
   }
   return rows.filter((event) => seen.get(event.repository) === event.at);
+}
+function latestDependencies<K extends "dependency" | "edge">(rows: readonly Evidence<K>[], at: number,
+  scans: ReadonlyMap<string | null, number>): Evidence<K>[] {
+  return [...Map.groupBy(rows, (row) => row.source).values()].flatMap((sourceRows) => latest(sourceRows, at))
+    .filter((row) => row.source !== "github" || row.at >= (scans.get(row.repository) ?? 0));
 }
 const qualityOf = (entries: readonly Coverage[], window: MetricWindow, scope: readonly string[], historyFrom: number | null) =>
   entries.length > 0 && (historyFrom === null || window.fromMs >= historyFrom) &&
@@ -204,6 +210,10 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
   const sessionsById = new Map(extension.events.filter((event) => event.kind === "session").map((event) => [event.id, event]));
   const hasAgentFilter = query.harness !== null || query.model !== null;
   const events = extension.events.filter((event) => {
+    if (event.kind === "turn" && event.source === "t3" && event.text.nativeSession) {
+      const native = sessionsById.get(event.text.nativeSession);
+      if (native?.source === "codex" || native?.source === "claude" || native?.source === "opencode") return false;
+    }
     const sessionId = "session" in event.text ? event.text.session : undefined;
     const session = event.kind === "session" ? event : sessionId ? sessionsById.get(sessionId) : undefined;
     if (!includes(event.repository ?? session?.repository ?? null)) return false;
@@ -595,6 +605,8 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
       lines: newest.numbers.lines ?? null, changes: entries.reduce((total, entry) => total + (entry.numbers.changes ?? 0), 0),
       churn: entries.reduce((total, entry) => total + (entry.numbers.additions ?? 0) + (entry.numbers.deletions ?? 0), 0) };
   }).sort((a, b) => b.changes - a.changes || b.churn - a.churn);
+  const dependencyScans = new Map(latest(of("dependencyScan").filter((scan) => scan.source === "github"), query.window.toMs)
+    .map((scan) => [scan.repository, scan.at]));
   return {
     hosted, localAnalysis: false as boolean, window: query.window, previous: query.previous, sync: facts.collector.sync, historyFrom,
     catalog, values, coverage: cover, repositories: [...repoLabels].map(([key, label]) => ({ key, label, counts: byRepo.get(key) ?? [0, 0, 0, 0] })),
@@ -612,7 +624,8 @@ export function buildAnalytics(facts: LedgerFacts, query: AnalyticsQuery, params
     sessions: agentSessions.slice(page * 40, page * 40 + 40), sessionCount: agentSessions.length, session,
     trace: trace.slice(page * 200, page * 200 + 200), traceCount: trace.length, models,
     code: { history: inventorySeries, hotspots: hotspots.slice(0, 100), languages: latest(of("size"), query.window.toMs),
-      dependencies: latest(of("dependency"), query.window.toMs).slice(0, 100), edges: latest(of("edge"), query.window.toMs).slice(0, 150) },
+      dependencies: latestDependencies(of("dependency"), query.window.toMs, dependencyScans).slice(0, 100),
+      edges: latestDependencies(of("edge"), query.window.toMs, dependencyScans).slice(0, 150) },
     milestones: of("milestone").filter((event) => inWindow(event.at)).sort((a, b) => b.at - a.at).slice(0, 30),
     releases: of("release").filter((event) => inWindow(event.at)).sort((a, b) => b.at - a.at).slice(0, 30),
     quota: of("quota").filter((event) => inWindow(event.at)).sort((a, b) => b.at - a.at).slice(0, 6),

@@ -9,7 +9,7 @@ export function GET(request: Request): Response {
 
   // Serve a fixed public dataset. Neither a session nor an account store is used here.
   const params = new URL(request.url).searchParams;
-  if (!params.has("days")) params.set("days", "90");
+  if (!params.has("days") && params.get("view") !== "wrapped") params.set("days", "90");
   const query = analyticsQuery(params, previewCapturedAt, previewFacts.collector.timeZone);
   if (!query) return json(400, { error: RANGE_ERROR });
   return json(200, buildAnalytics(previewFacts, query, params));

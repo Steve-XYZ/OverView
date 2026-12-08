@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { LedgerFacts } from "../src/domain/facts.ts";
-import { currentTimeZone, localDayKey } from "../src/domain/time.ts";
+import { currentTimeZone, localDayKey, MS_PER_DAY } from "../src/domain/time.ts";
 import { createSessionCookie } from "../src/hosted/auth.ts";
 import { handleDeleteAccount, handleIntelligence, handleSummary } from "../src/hosted/routes.ts";
 import type { HostedUser } from "../src/hosted/store.ts";
@@ -131,6 +131,32 @@ describe("production SQL on PostgreSQL", { skip: url === undefined, timeout: 120
     assert.equal(await store.findUser(ada.id), null);
     assert.equal((await store.readIntelligence!(ada.id, extended.coverage)).events.length, 0);
     assert.equal((await store.findUser(grace.id))?.id, grace.id);
+  });
+
+  it("finds a T3 turn's older native session from another collector of the same account", async () => {
+    const native = changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "codex", kind: "session", id: "opaque-native", repository: null, at: NOW - 100 * MS_PER_DAY,
+      label: "session", url: null, text: { harness: "codex" }, numbers: { finishedAt: NOW - 99 * MS_PER_DAY },
+    }] } });
+    const fallback = changed({ ...publication.facts, intelligence: { coverage: [], projects: [], events: [{
+      source: "t3", kind: "turn", id: "opaque-fallback", repository: null, at: NOW - 1000,
+      label: "turn", url: null, text: { session: "opaque-wrapper", nativeSession: "opaque-native" }, numbers: { input: 35 },
+    }] } });
+    await store.putLedger(ada.id, "native", native);
+    await store.putLedger(ada.id, "wrapper", fallback);
+    await store.putLedger(grace.id, "wrapper", fallback);
+    const range = { ...publication.coverage, fromMs: NOW - 7 * MS_PER_DAY };
+    assert.deepEqual((await store.readIntelligence!(ada.id, range)).events.map((event) => event.id).sort(), ["opaque-fallback", "opaque-native"]);
+    assert.deepEqual((await store.readIntelligence!(grace.id, range)).events.map((event) => event.id), ["opaque-fallback"]);
+
+    for (const [user, expected] of [[ada, 0], [grace, 1]] as const) {
+      const cookie = cookieHeader(await createSessionCookie(user.id, secret, NOW));
+      const response = await handleIntelligence(new Request("https://overview.example/api/intelligence?metric=input", {
+        headers: { cookie },
+      }), { store, sessionSecret: secret, now: NOW });
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).evidence.total, expected);
+    }
   });
 
   it("keeps publication timestamps steady on repeated ledger and snapshot writes", async () => {

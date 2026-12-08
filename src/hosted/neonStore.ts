@@ -297,10 +297,10 @@ export function createSqlStore(connect: () => Sql): HostedStore {
           FROM overview_intelligence_event e
           JOIN overview_ledger_publication p ON p.user_id = e.user_id AND p.collector_id = e.collector_id
           WHERE e.user_id = ${userId} AND e.at <= ${range.toMs} AND
-            (e.at >= ${range.fromMs} OR e.kind IN ('pull','issue','size','coverage','dependency','vulnerability','advisoryScan','edge','deployment','remediation','incident') OR
+            (e.at >= ${range.fromMs} OR e.kind IN ('pull','issue','size','coverage','dependency','dependencyScan','vulnerability','advisoryScan','edge','deployment','remediation','incident') OR
               (e.kind = 'session' AND ((e.record->'numbers'->>'finishedAt')::bigint >= ${range.fromMs} OR EXISTS (
                 SELECT 1 FROM overview_intelligence_event v WHERE v.user_id = e.user_id AND v.at BETWEEN ${range.fromMs} AND ${range.toMs}
-                  AND v.record->'text'->>'session' = e.id
+                  AND (v.record->'text'->>'session' = e.id OR (v.kind = 'turn' AND v.record->'text'->>'nativeSession' = e.id))
               ))))
           ORDER BY e.source, e.kind, e.id, p.published_at DESC, e.collector_id`,
       ]);
