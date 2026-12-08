@@ -11,8 +11,13 @@ import { run } from "../exec.ts";
 export class GithubError extends Error {}
 
 export async function ghAvailable(): Promise<boolean> {
-  const result = await run("gh", ["--version"], { timeoutMs: 10_000 });
-  return result.code === 0;
+  try {
+    const result = await run("gh", ["--version"], { timeoutMs: 10_000 });
+    return result.code === 0;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 export async function ghAuthenticated(): Promise<boolean> {

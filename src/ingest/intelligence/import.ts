@@ -6,17 +6,18 @@ import { opaque } from "../../intelligence/redaction.ts";
 import { storeEvidence } from "../../store/intelligence.ts";
 import { transaction } from "../../store/db.ts";
 
+const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
+
 export async function importEvidence(db: Db, path: string): Promise<number> {
   const supported = new Set(["ci", "deployment", "incident", "remediation", "coverage", "test", "dependency",
     "vulnerability", "edge", "attribution", "issue", "reopen", "milestone", "turn", "session"]);
-  const limit = 64 * 1024 * 1024;
-  if ((await stat(path)).size > limit) throw new Error("Evidence import exceeds 64 MiB. Split it into smaller batches.");
+  if ((await stat(path)).size > MAX_IMPORT_BYTES) throw new Error("Evidence import exceeds 64 MiB. Split it into smaller batches.");
   const evidence: Evidence[] = [];
   let offset = 0;
   for await (const line of boundedLines(path, 32_768, { keepFinal: true })) {
     const text = line.text;
     offset++;
-    if (text === null || line.offset > limit || evidence.length >= 200_000) throw new Error("Evidence import exceeds its batch limit.");
+    if (text === null || line.offset > MAX_IMPORT_BYTES || evidence.length >= 200_000) throw new Error("Evidence import exceeds its batch limit.");
     if (!text.trim()) continue;
     let input: unknown;
     try { input = JSON.parse(text); } catch { throw new Error(`Invalid JSON at evidence line ${offset}.`); }
@@ -41,10 +42,12 @@ export async function importEvidence(db: Db, path: string): Promise<number> {
 }
 
 export async function importLcov(db: Db, path: string, repository: string, at = Date.now()): Promise<number> {
+  if ((await stat(path)).size > MAX_IMPORT_BYTES) throw new Error("LCOV report exceeds 64 MiB.");
   const files = new Map<string, Map<number, boolean>>();
+  let total = 0;
   let current: Map<number, boolean> | undefined;
-  for await (const { text } of boundedLines(path, 32_768, { keepFinal: true })) {
-    if (text === null) throw new Error("LCOV line exceeds the import limit.");
+  for await (const { text, offset } of boundedLines(path, 32_768, { keepFinal: true })) {
+    if (text === null || offset > MAX_IMPORT_BYTES) throw new Error("LCOV report exceeds the import limit.");
     if (text.startsWith("SF:")) {
       const name = text.slice(3).replaceAll("\\", "/");
       current = files.get(name) ?? new Map();
@@ -54,14 +57,14 @@ export async function importLcov(db: Db, path: string, repository: string, at = 
       const line = Number(rawLine);
       const hits = Number(rawHits);
       if (Number.isSafeInteger(line) && line > 0 && Number.isSafeInteger(hits) && hits >= 0) {
+        if (!current.has(line) && ++total > 2_000_000) throw new Error("LCOV report exceeds two million distinct measured lines.");
         current.set(line, hits > 0 || current.get(line) === true);
       }
     } else if (text === "end_of_record") current = undefined;
   }
-  const lines = [...files.values()];
-  const total = lines.reduce((sum, file) => sum + file.size, 0);
   if (total === 0) throw new Error("No measured source lines found in LCOV report.");
-  const covered = lines.reduce((sum, file) => sum + [...file.values()].filter(Boolean).length, 0);
+  let covered = 0;
+  for (const file of files.values()) for (const hit of file.values()) if (hit) covered++;
   storeEvidence(db, [{
     id: opaque(`${repository}:lcov:${at}`), kind: "coverage", source: "import", repository, at,
     label: "LCOV line coverage", url: null, text: { category: "lcov" }, numbers: { covered, total },

@@ -14,6 +14,8 @@ node dist/cli.js serve
 
 Open `http://127.0.0.1:4317`. Set `identity.githubLogin` and every Git email you use. Run `overview sync --days 365` to backfill a year or set `sync.sinceDays` for unattended runs. Clone full Git history for backfill. Git reads the configured default ref, typically the remote-tracking branch. Refresh the ref when collecting from an idle checkout.
 
+On POSIX systems OverView restricts its SQLite database and existing SQLite sidecars to the owning user when it opens them. Install collector tools on an absolute PATH outside the checkout.
+
 The local server uses loopback by default. Non-loopback binds require `OVERVIEW_LOCAL_ACCESS_TOKEN` with at least 24 characters. Use username `overview` and the environment value as the HTTP Basic password. Put a TLS reverse proxy or private tunnel in front of a non-loopback listener.
 
 macOS users can use `overview collector install --now` to schedule collection with launchd. On Linux and WSL, use cron or a systemd timer to run `node /absolute/path/dist/cli.js collector run --config /absolute/path/overview.config.json`. On Windows use Task Scheduler with the same Node arguments and an absolute configuration path. Keep agent storage and the scheduler on the same side of the WSL boundary or supply explicit file paths. Set secrets in the collector environment or the documented local collector env file.

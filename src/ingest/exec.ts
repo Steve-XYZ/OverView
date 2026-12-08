@@ -1,6 +1,8 @@
 /** Thin wrapper over child processes. The only place ingestion shells out. */
 
 import { spawn } from "node:child_process";
+import { accessSync, constants, realpathSync, statSync } from "node:fs";
+import { delimiter, isAbsolute, join, relative, sep } from "node:path";
 
 export interface RunOptions {
   readonly cwd?: string;
@@ -35,9 +37,15 @@ export async function run(
   options: RunOptions = {},
 ): Promise<RunResult> {
   return await new Promise<RunResult>((resolve, reject) => {
-    const child = spawn(command, [...args], {
+    const originalEnv = options.env ?? process.env;
+    const workingDirectory = options.cwd ?? process.cwd();
+    const directories = executableDirectories(originalEnv, workingDirectory, options.cwd !== undefined);
+    const env = Object.fromEntries(Object.entries(originalEnv).filter(([key]) => key.toUpperCase() !== "PATH"));
+    env.PATH = directories.join(delimiter);
+    const executable = resolveExecutable(command, env, workingDirectory, options.cwd !== undefined);
+    const child = spawn(executable, [...args], {
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-      env: options.env ?? process.env,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -70,6 +78,42 @@ export async function run(
 }
 
 /** Run a command, throwing `CommandError` on a non-zero exit. */
+export function resolveExecutable(command: string, env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories = true): string {
+  if (isAbsolute(command)) return command;
+  const suffixes = process.platform === "win32" ? [".exe", ".com", ""] : [""];
+  const checkout = realpathSync(cwd);
+  for (const folder of executableDirectories(env, cwd, excludeSubdirectories)) {
+    for (const suffix of suffixes) {
+      try {
+        const candidate = realpathSync(join(folder, command + suffix));
+        const inside = relative(checkout, candidate);
+        const outside = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+        if (excludeSubdirectories ? !outside : !outside && !inside.includes(sep)) continue;
+        if (!statSync(candidate).isFile()) continue;
+        accessSync(candidate, constants.X_OK);
+        return candidate;
+      } catch { /* This PATH entry has no runnable command of this name. */ }
+    }
+  }
+  throw Object.assign(new Error(`${command} was not found on an absolute PATH outside the working directory.`), { code: "ENOENT" });
+}
+
+function executableDirectories(env: NodeJS.ProcessEnv, cwd: string, excludeSubdirectories: boolean): string[] {
+  const path = Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+  const checkout = realpathSync(cwd);
+  return path.split(delimiter).flatMap((folder) => {
+    if (!isAbsolute(folder)) return [];
+    try {
+      const directory = realpathSync(folder);
+      const inside = relative(checkout, directory);
+      const outside = inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+      return directory === checkout || (excludeSubdirectories && !outside) ? [] : [directory];
+    } catch {
+      return [];
+    }
+  });
+}
+
 export async function runOrThrow(
   command: string,
   args: readonly string[],

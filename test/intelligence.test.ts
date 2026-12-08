@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { defaultConfig } from "../src/config/config.ts";
@@ -10,6 +10,7 @@ import { analyticsQuery, buildAnalytics } from "../src/intelligence/analytics.ts
 import { isEvidence, type Evidence } from "../src/intelligence/evidence.ts";
 import { askLocalModel } from "../src/intelligence/interpret.ts";
 import { renderReport, evidenceCsv } from "../src/intelligence/reports.ts";
+import { resolveExecutable } from "../src/ingest/exec.ts";
 import { collectAgents, geminiRecord } from "../src/ingest/intelligence/agents.ts";
 import { collectLinearHistory } from "../src/ingest/intelligence/linear.ts";
 import { collectDependencies } from "../src/ingest/intelligence/dependencies.ts";
@@ -261,9 +262,11 @@ test("migrates a pre-intelligence SQLite database in place and preserves prior r
     }
     old.exec("INSERT INTO repository (key, slug) VALUES ('github:acme/service', 'acme/service')");
     old.close();
+    if (process.platform !== "win32") await chmod(path, 0o644);
     const db = openDatabase(path);
     try {
       assert.equal(db.prepare("SELECT slug FROM repository").get()?.slug, "acme/service");
+      if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
       storeEvidence(db, [event({ kind: "session", id: "new" })]);
       assert.equal(readExtension(db, 0, now).events.length, 1);
       assert.equal(db.prepare("SELECT count(*) AS n FROM schema_migration").get()?.n, MIGRATIONS.length);
@@ -370,4 +373,33 @@ test("compresses large publications without changing ledger content or trust bou
     assert.ok(called);
     await assert.rejects(decodePublicationBody('{"encoding":"overview-gzip-base64","data":"bad+"}'));
   } finally { seeded.db.close(); }
+});
+
+
+test("resolves collector tools outside a checkout from absolute PATH entries", async () => {
+  const root = await mkdtemp(join(tmpdir(), "overview-executable-"));
+  try {
+    const checkout = join(root, "checkout");
+    const tools = join(root, "installed");
+    await mkdir(checkout);
+    await mkdir(tools);
+    const name = process.platform === "win32" ? "scan.exe" : "scan";
+    const filename = join(tools, name);
+    await writeFile(join(checkout, name), "", { mode: 0o700 });
+    await writeFile(filename, "", { mode: 0o700 });
+    assert.equal(resolveExecutable("scan", { PATH: [".", checkout, tools].join(delimiter) }, checkout), await realpath(filename));
+    assert.throws(() => resolveExecutable("scan", { PATH: [".", checkout].join(delimiter) }, checkout), /absolute PATH/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("rejects oversized LCOV input before loading its records", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "overview-lcov-limit-"));
+  const db = openDatabase(":memory:");
+  try {
+    const path = join(dir, "lcov.info");
+    await writeFile(path, "");
+    await truncate(path, 64 * 1024 * 1024 + 1);
+    await assert.rejects(importLcov(db, path, repo, now), /exceeds 64 MiB/);
+    assert.equal(readExtension(db, 0, now).events.length, 0);
+  } finally { db.close(); await rm(dir, { recursive: true, force: true }); }
 });
