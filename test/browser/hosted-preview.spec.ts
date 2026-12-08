@@ -132,8 +132,8 @@ test("public source filters stay aligned, including when the toolbar wraps", asy
     await page.setViewportSize({ width, height: 1000 });
     const layout = await page.getByRole("form", { name: "Analytical filters" }).evaluate((form) => {
       const bounds = (selector: string) => {
-        const { bottom, height } = form.querySelector(selector)!.getBoundingClientRect();
-        return { bottom: Math.round(bottom), height: Math.round(height) };
+        const { bottom, height, left } = form.querySelector(selector)!.getBoundingClientRect();
+        return { bottom: Math.round(bottom), height: Math.round(height), left: Math.round(left) };
       };
       return {
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -152,6 +152,11 @@ test("public source filters stay aligned, including when the toolbar wraps", asy
     if (width >= 1280) {
       expect(layout.period.bottom).toEqual(layout.project.bottom);
       expect(layout.project.bottom).toEqual(layout.from.bottom);
+    } else if (width === 1024 || width === 768) {
+      expect(layout.period.left).toEqual(layout.from.left);
+      expect(layout.project.left).toEqual(layout.through.left);
+      expect(layout.repository.left).toEqual(layout.apply.left);
+      if (width === 1024) await capture(page, "16-public-sources-laptop.jpg");
     }
   }
 

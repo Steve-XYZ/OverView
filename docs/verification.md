@@ -1,6 +1,6 @@
 # Verification and screenshots
 
-Workspace verification captures 1–9 use the checked-in Playwright fixture and a disposable SQLite database. Captures 10–15 exercise the hosted build with a read-only snapshot of public OverView repository activity. That snapshot is available only on Vercel preview deployments.
+Workspace verification captures 1–9 use the checked-in Playwright fixture and a disposable SQLite database. Captures 10–16 exercise the hosted build with a read-only snapshot of public OverView repository activity. That snapshot is available only on Vercel preview deployments.
 
 | Step | State inspected | Capture |
 | --- | --- | --- |
@@ -19,6 +19,7 @@ Workspace verification captures 1–9 use the checked-in Playwright fixture and 
 | 13 | Public source provenance and coverage with a custom date range | [Sources on desktop](screenshots/13-public-sources.jpg) |
 | 14 | Active navigation, date controls, and coverage on a narrow screen | [Sources on mobile](screenshots/14-public-sources-mobile.jpg) |
 | 15 | Source and coverage statuses in the light theme | [Sources in light theme](screenshots/15-public-sources-light.jpg) |
+| 16 | Shared filter columns in a two-row toolbar | [Sources on a laptop](screenshots/16-public-sources-laptop.jpg) |
 
 ## Checks
 

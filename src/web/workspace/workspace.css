@@ -498,16 +498,35 @@ select {
 }
 @container (max-width: 59rem) {
   .filter-primary {
-    grid-template-columns: minmax(13.5rem, .8fr) minmax(20rem, 1.2fr);
+    grid-template-columns: minmax(13.5rem, .8fr) repeat(2, minmax(10rem, .6fr));
+  }
+  .filter-scope {
+    grid-column: 2 / -1;
+    grid-template-columns: subgrid;
   }
   .filter-range {
     grid-column: 1 / -1;
-    width: min(100%, 36rem);
+    grid-template-columns: subgrid;
+    gap: inherit;
+  }
+  .filter-range .filter-apply {
+    width: max-content;
   }
 }
 @container (max-width: 37rem) {
   .filter-primary {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .filter-scope {
+    grid-column: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .filter-range {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+    gap: 8px;
+  }
+  .filter-range .filter-apply {
+    width: 100%;
   }
 }
 @container (max-width: 22rem) {
