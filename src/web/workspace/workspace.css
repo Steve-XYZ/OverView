@@ -527,10 +527,12 @@ select {
 }
 .metric-arrow {
   position: absolute;
-  right: 12px;
-  top: 13px;
-  color: var(--muted);
-  font-size: 14px;
+  right: 13px;
+  top: 15px;
+  width: .8rem;
+  height: .8rem;
+  background: var(--muted);
+  mask: url("/web/assets/arrow-up-right.svg") center / contain no-repeat;
 }
 .change {
   color: var(--mint);

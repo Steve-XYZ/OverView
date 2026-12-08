@@ -1,10 +1,9 @@
-import { GITHUB_CLIENT_ID_ENV, requiredSecret } from "../../../src/hosted/auth.ts";
-import { handleAuthStart } from "../../../src/hosted/routes.ts";
+import { signInConfiguration } from "../../../src/hosted/deployment.ts";
+import { handleAuthStart, signInFailure } from "../../../src/hosted/routes.ts";
 
 export function GET(request: Request): Response {
-  try {
-    return handleAuthStart(request, requiredSecret(GITHUB_CLIENT_ID_ENV));
-  } catch {
-    return Response.redirect(new URL("/login?error=configuration", request.url), 303);
-  }
+  const configuration = signInConfiguration(request);
+  return configuration.ok
+    ? handleAuthStart(request, configuration.clientId, configuration.callbackUrl)
+    : signInFailure(request, configuration.reason);
 }

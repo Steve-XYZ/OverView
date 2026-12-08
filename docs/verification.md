@@ -1,6 +1,6 @@
 # Verification and screenshots
 
-Screenshots use the checked-in Playwright fixture. It populates a disposable SQLite database through the same write interfaces as the local collectors. It contains synthetic project and provider evidence for verification. The application has no fixture mode in production.
+Workspace verification captures 1–9 use the checked-in Playwright fixture and a disposable SQLite database. Captures 10–12 exercise the hosted build with a read-only snapshot of public OverView repository activity. That snapshot is available only on Vercel preview deployments.
 
 | Step | State inspected | Capture |
 | --- | --- | --- |
@@ -13,6 +13,9 @@ Screenshots use the checked-in Playwright fixture. It populates a disposable SQL
 | 7 | Annual activity and month drill-down | [Year in review](screenshots/07-wrapped.jpg) |
 | 8 | Collection coverage and evidence explorer | [Sources](screenshots/08-sources.jpg) |
 | 9 | Mobile layout and light theme | [Mobile](screenshots/09-mobile-light.jpg) |
+| 10 | Hosted sign-in with the public preview available | [Hosted sign-in](screenshots/10-hosted-sign-in.jpg) |
+| 11 | Mobile hosted sign-in | [Mobile sign-in](screenshots/11-hosted-sign-in-mobile.jpg) |
+| 12 | Vercel preview workspace with public repository evidence | [Public preview](screenshots/12-public-preview.jpg) |
 
 ## Checks
 

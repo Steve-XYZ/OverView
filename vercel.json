@@ -3,6 +3,7 @@
   "buildCommand": "pnpm build:hosted",
   "rewrites": [
     { "source": "/", "destination": "/web/workspace/index.html" },
+    { "source": "/preview", "destination": "/web/workspace/index.html" },
     { "source": "/classic", "destination": "/web/index.html" },
     { "source": "/login", "destination": "/login.html" },
     { "source": "/account", "destination": "/account.html" }

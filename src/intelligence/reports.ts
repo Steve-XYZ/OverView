@@ -23,7 +23,7 @@ export function displayMetric(value: number | null, unit: Metric["unit"]): strin
   return number.format(value) + (unit === "percent" ? "%" : unit === "per day" ? " / day" : "");
 }
 
-export function evidenceQuery(data: Analytics, metric: string, params = new URLSearchParams()): string {
+export function evidenceQuery(data: Analytics, metric: string, params = new URLSearchParams(), pathname = "/"): string {
   const query = new URLSearchParams(params);
   query.delete("kind");
   for (const key of ["day", "page", "hour", "weekday", "session", "days"]) query.delete(key);
@@ -31,10 +31,10 @@ export function evidenceQuery(data: Analytics, metric: string, params = new URLS
   query.set("from", data.window.startDayKey);
   query.set("to", data.window.endDayKey);
   query.set("metric", metric);
-  return `/${"#"}${query.toString()}`;
+  return `${pathname}#${query.toString()}`;
 }
 
-export function renderReport(data: Analytics, type: ReportType, context = new URLSearchParams(), base = ""): string {
+export function renderReport(data: Analytics, type: ReportType, context = new URLSearchParams(), base = "", pathname = "/"): string {
   const report = reportTypes[type];
   const start = data.window.startDayKey;
   const end = data.window.endDayKey;
@@ -47,14 +47,14 @@ export function renderReport(data: Analytics, type: ReportType, context = new UR
     const label = displayMetric(value.value, definition.unit);
     const comparison = value.value !== null && value.previous !== null
       ? ` Previous period: ${displayMetric(value.previous, definition.unit)}.` : "";
-    lines.push(`- [${definition.title}](${base}${evidenceQuery(data, id, context)}) — ${value.value === null ? "Unavailable" : label}.` +
+    lines.push(`- [${definition.title}](${base}${evidenceQuery(data, id, context, pathname)}) — ${value.value === null ? "Unavailable" : label}.` +
       ` ${value.count} evidence records. ${value.quality} source coverage.${comparison}`);
   }
   lines.push("", "## Recent completed work", "");
   const recent = data.recent.filter((entry) => entry.metric === "merges" || entry.metric === "issues");
   if (recent.length === 0) lines.push("No completed work was recorded in this selection.");
   for (const entry of recent.slice(0, 8)) {
-    lines.push(`- ${escapeMarkdown(entry.label)} — [${escapeMarkdown(entry.id)}](${base + evidenceQuery(data, entry.metric, context)})`);
+    lines.push(`- ${escapeMarkdown(entry.label)} — [${escapeMarkdown(entry.id)}](${base + evidenceQuery(data, entry.metric, context, pathname)})`);
   }
   return lines.join("\n") + "\n";
 }

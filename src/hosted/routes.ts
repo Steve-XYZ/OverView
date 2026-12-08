@@ -31,6 +31,7 @@ import {
   MAX_PUBLICATION_BYTES,
   type WindowKey,
 } from "../publish/publish.ts";
+import { GITHUB_CALLBACK_PATH } from "./deployment.ts";
 import { localDayKey } from "../domain/time.ts";
 import { summarizeWithTrend } from "../metrics/summary.ts";
 import {
@@ -54,6 +55,7 @@ export interface SessionDeps {
 export interface OauthDeps extends SessionDeps {
   readonly clientId: string;
   readonly clientSecret: string;
+  readonly callbackUrl?: string;
   readonly allowedLogins?: string | undefined;
   readonly fetchImpl?: FetchLike | undefined;
 }
@@ -62,12 +64,12 @@ export interface PublishDeps {
   readonly store: HostedStore;
 }
 
-export function handleAuthStart(request: Request, clientId: string): Response {
+export function handleAuthStart(request: Request, clientId: string, redirectUri = callbackUrl(request)): Response {
   const state = randomState();
   return new Response(null, {
     status: 303,
     headers: {
-      location: authorizeUrl(clientId, callbackUrl(request), state),
+      location: authorizeUrl(clientId, redirectUri, state),
       "set-cookie": createOauthStateCookie(state),
       "cache-control": "no-store",
     },
@@ -81,9 +83,12 @@ export async function handleAuthCallback(request: Request, deps: OauthDeps): Pro
   const expectedState = readOauthStateCookie(request);
 
   // The state cookie is single-use whatever happens next.
-  if (code === null || state === null || expectedState === null || !safeEqual(state, expectedState)) {
+  if (state === null || expectedState === null || !safeEqual(state, expectedState)) {
     return signInFailure(request, "state");
   }
+
+  if (url.searchParams.get("error") === "access_denied") return signInFailure(request, "cancelled");
+  if (!code) return signInFailure(request, "github");
 
   let identity: { readonly id: number; readonly login: string };
   try {
@@ -92,7 +97,7 @@ export async function handleAuthCallback(request: Request, deps: OauthDeps): Pro
         clientId: deps.clientId,
         clientSecret: deps.clientSecret,
         code,
-        redirectUri: callbackUrl(request),
+        redirectUri: deps.callbackUrl ?? callbackUrl(request),
       },
       deps.fetchImpl ?? fetch,
     );
@@ -311,10 +316,10 @@ async function requestedTokenName(request: Request): Promise<string | null> {
 }
 
 function callbackUrl(request: Request): string {
-  return new URL("/api/auth/github/callback", request.url).toString();
+  return new URL(GITHUB_CALLBACK_PATH, request.url).toString();
 }
 
-function signInFailure(request: Request, reason: string): Response {
+export function signInFailure(request: Request, reason: string): Response {
   return new Response(null, {
     status: 303,
     headers: {

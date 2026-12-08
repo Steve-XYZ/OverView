@@ -1,3 +1,4 @@
+import { localDayKey } from "../../domain/time.ts";
 import { activityIds, type Analytics, type Observation, type View } from "../../intelligence/analytics.ts";
 import { displayMetric, evidenceCsv, renderReport, reportTypes, type ReportType } from "../../intelligence/reports.ts";
 import { activityNames, chart, clearCharts, cumulativeFlow, deliveryTrend, distribution, flowMap, hourChart, projectStream, repositoryMap, scatter, waterfall } from "./charts.ts";
@@ -46,6 +47,15 @@ let dialogController: AbortController | undefined;
 let reportType: ReportType = "weekly";
 let distributionId = "mergeTime";
 const dialog = byId<HTMLDialogElement>("details");
+const publicPreview = location.pathname.replace(/\/$/, "") === "/preview";
+const workspacePath = publicPreview ? "/preview" : "/";
+const intelligenceEndpoint = publicPreview ? "/api/preview" : "/api/intelligence";
+const defaultDays = publicPreview ? "90" : "30";
+
+function workspaceToday(): string {
+  const capture = publicPreview && current?.sync.lastRunAt ? Date.parse(current.sync.lastRunAt) : Date.now();
+  return localDayKey(capture, current?.window.timeZone);
+}
 
 function svg(view: View): SVGSVGElement {
   const graphic = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -164,7 +174,7 @@ async function inspect(options: Record<string, string>, page = 0): Promise<void>
   dialogController = abort;
   setDialog("Evidence", node("p", "muted", "Reading evidence…"));
   try {
-    const response = await fetch(`/api/intelligence?${request}`, { signal: abort.signal });
+    const response = await fetch(`${intelligenceEndpoint}?${request}`, { signal: abort.signal });
     if (!response.ok) throw new Error("Evidence could not be read.");
     const data = await response.json() as Analytics;
     if (abort.signal.aborted) return;
@@ -187,11 +197,13 @@ function cards(data: Analytics, ids: readonly string[]): HTMLElement {
       ? (value.value - prior) / prior * 100 : null;
     const state = value.value === null ? "Unavailable" : metric.evidence === "estimated" ? "Estimated" :
       value.quality === "complete" ? "Complete coverage" : metric.evidence === "inferred" ? "Inferred" : "Observed";
+    const arrow = node("span", "metric-arrow");
+    arrow.setAttribute("aria-hidden", "true");
     control.append(node("span", "metric-name", metric.title), node("strong", "metric-value", displayMetric(value.value, metric.unit)),
       node("span", "metric-meta", node("i", "metric-dot"), state,
         delta !== null ? node("span", "change", `${delta >= 0 ? "+" : ""}${Math.round(delta)}% vs prior`) :
           prior !== null ? node("span", "", `Prior ${displayMetric(prior, metric.unit)}`) : null),
-      node("span", "metric-arrow", "↗"));
+      arrow);
     control.style.setProperty("--series", ["var(--mint)", "var(--cyan)", "var(--peach)", "var(--rose)"][index % 4] ?? "var(--mint)");
     control.title = metric.definition;
     strip.append(control);
@@ -480,7 +492,7 @@ function codebase(data: Analytics): Child[] {
 }
 
 function reports(data: Analytics): Child[] {
-  const preview = renderReport(data, reportType, params, location.origin);
+  const preview = renderReport(data, reportType, params, location.origin, workspacePath);
   const input = node("input");
   input.type = "search";
   input.required = true;
@@ -570,10 +582,10 @@ function wrapped(data: Analytics): Child[] {
     node("section", "panel wrapped-hero", node("div", "", node("p", "kicker", "Engineering retrospective"),
       node("p", "big-stat", String(year)), node("h2", "", "A year in engineering evidence")),
     node("div", "", picker("Calendar year", years.map((entry) => ({ key: String(entry), label: String(entry) })), String(year), (selected) => {
-      const end = new Date().toISOString().slice(0, 10);
+      const end = workspaceToday();
       navigate({ from: selected + "-01-01", to: selected === end.slice(0, 4) ? end : selected + "-12-31", days: null });
     }), node("div", "row-actions", button("Export annual report", () =>
-      download(`overview-${year}.md`, renderReport(data, "annual", params, location.origin), "text/markdown;charset=utf-8"), "action primary")))),
+      download(`overview-${year}.md`, renderReport(data, "annual", params, location.origin, workspacePath), "text/markdown;charset=utf-8"), "action primary")))),
     cards(data, activityIds),
     panel("A year in activity", "Select a month to explore its records", dailyLegend(),
       monthly.some((month) => month.observed) ? monthsChart : empty("This year has no recorded activity", "Select a year covered by your collectors."),
@@ -589,7 +601,7 @@ function wrapped(data: Analytics): Child[] {
 
 function sources(data: Analytics): Child[] {
   return [
-    node("div", "summary-band", node("div", "", node("strong", "", data.hosted ? "Hosted mirror" : "Local collector"),
+    node("div", "summary-band", node("div", "", node("strong", "", publicPreview ? "Public repository snapshot" : data.hosted ? "Hosted mirror" : "Local collector"),
       node("p", "muted", data.sync.lastRunAt ? `Last run ${longDate(Date.parse(data.sync.lastRunAt), data.window.timeZone)} · ${data.sync.status ?? "unknown"}` : "No collection run recorded.")),
     node("span", "", data.historyFrom ? `Publication starts ${dateText(data.historyFrom, data.window.timeZone)}` : data.window.timeZone)),
     panel("Collector coverage", "Partial means some source records or history can be missing. Blank dates indicate an unverified start boundary.",
@@ -629,7 +641,7 @@ function renderNavigation(): void {
     query.set("view", view);
     for (const field of ["page", "session", "metric", "day", "kind", "hour", "weekday"]) query.delete(field);
     if (view === "wrapped" && active !== "wrapped") {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = workspaceToday();
       query.set("from", today.slice(0, 4) + "-01-01");
       query.set("to", today);
       query.delete("days");
@@ -647,7 +659,7 @@ function renderFilters(data?: Analytics): void {
   const ranges = [["7", "7 days"], ["30", "30 days"], ["90", "90 days"], ["365", "1 year"]];
   const segmented = node("div", "segmented", ...ranges.map(([days = "30", label = "30 days"]) => {
     const control = button(label, () => navigate({ days, from: null, to: null, page: null, day: null }), "");
-    control.setAttribute("aria-pressed", String(!params.has("from") && (params.get("days") ?? "30") === days));
+    control.setAttribute("aria-pressed", String(!params.has("from") && (params.get("days") ?? defaultDays) === days));
     return control;
   }));
   segmented.setAttribute("aria-label", "Date presets");
@@ -671,6 +683,7 @@ function renderFilters(data?: Analytics): void {
   const from = node("input");
   const to = node("input");
   from.type = to.type = "date";
+  if (publicPreview) from.max = to.max = workspaceToday();
   from.required = to.required = true;
   from.value = data?.window.startDayKey ?? params.get("from") ?? "";
   to.value = data?.window.endDayKey ?? params.get("to") ?? "";
@@ -690,10 +703,18 @@ function render(data: Analytics): void {
   renderHeading(data);
   renderFilters(data);
   byId("account").hidden = !data.hosted;
-  byId("mode").textContent = data.hosted ? "Hosted mirror" : "Local workspace";
-  byId("footer-note").textContent = `${data.window.timeZone} · ${data.hosted ? "Published evidence" : "Local ledger"}`;
+  byId("classic").hidden = publicPreview;
+  byId("private-sign-in").hidden = !publicPreview;
+  byId("mode").textContent = publicPreview ? "Public preview" : data.hosted ? "Hosted mirror" : "Local workspace";
+  byId("footer-note").textContent = `${data.window.timeZone} · ${publicPreview ? "Public preview evidence" : data.hosted ? "Published evidence" : "Local ledger"}`;
   const content = byId("content");
   content.replaceChildren();
+  if (publicPreview) {
+    content.append(node("div", "summary-band preview-notice",
+      node("div", "", node("strong", "", "Public preview"),
+        node("p", "muted", "Read-only snapshot of public GitHub activity and source measurements for OverView.")),
+      safeLink("View source", "https://github.com/Steve-XYZ/OverView")));
+  }
   if (data.historyFrom !== null && data.window.fromMs < data.historyFrom) {
     content.append(node("div", "summary-band", "This window starts before the available publication history.",
       button("Review coverage", () => navigate({ view: "sources" }), "plain")));
@@ -726,7 +747,7 @@ async function load(): Promise<void> {
   try {
     const query = new URLSearchParams(params);
     if (active !== "agents") for (const key of ["harness", "model", "session"]) query.delete(key);
-    const response = await fetch(`/api/intelligence?${query}`, { signal: abort.signal });
+    const response = await fetch(`${intelligenceEndpoint}?${query}`, { signal: abort.signal });
     const data = await response.json() as Analytics | { error: string };
     if (abort.signal.aborted) return;
     if (!response.ok || "error" in data) {
@@ -735,7 +756,7 @@ async function load(): Promise<void> {
         location.assign("/login");
         return;
       }
-      if (response.status === 404) {
+      if (response.status === 404 && !publicPreview) {
         byId("account").hidden = false;
         byId("mode").textContent = "Hosted mirror";
         content.replaceChildren(empty("Waiting for your first publication", message));
@@ -756,8 +777,8 @@ async function load(): Promise<void> {
 }
 function savedViews(): void {
   let views: { title: string; hash: string }[] = [];
-  try { views = JSON.parse(localStorage.getItem("overview-saved-views") ?? "[]") as typeof views; } catch { /* Ignore unreadable preferences. */ }
-  const save = () => localStorage.setItem("overview-saved-views", JSON.stringify(views.slice(0, 30)));
+  try { views = JSON.parse(localStorage.getItem(publicPreview ? "overview-preview-saved-views" : "overview-saved-views") ?? "[]") as typeof views; } catch { /* Ignore unreadable preferences. */ }
+  const save = () => localStorage.setItem(publicPreview ? "overview-preview-saved-views" : "overview-saved-views", JSON.stringify(views.slice(0, 30)));
   const name = node("input");
   name.maxLength = 80;
   name.placeholder = navNames[active];
