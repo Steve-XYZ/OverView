@@ -31,6 +31,23 @@ interface History {
   repository: { defaultBranchRef: { target: { history: CommitHistory } } | null };
 }
 
+// Only repeat read-only provider queries. OAuth exchanges can consume one-time codes.
+export async function readProvider(send: typeof fetch, url: Parameters<typeof fetch>[0], init?: RequestInit) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await send(url, { ...init, signal: AbortSignal.timeout(20000) });
+      if (attempt === 2 || ![429, 502, 503, 504].includes(response.status)) return response;
+      const delay = Number(response.headers.get("retry-after"));
+      if (!Number.isFinite(delay) || delay > 5) return response;
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, Math.max(delay * 1000, 500 * (attempt + 1))));
+    } catch (error) {
+      if (attempt === 2 || !(error instanceof TypeError || error instanceof DOMException)) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+}
+
 export async function collectHosted(user: HostedUser, github: string, linear: string,
   now = Date.now(), send = fetch): Promise<LedgerPublication> {
   const window = createWindow(90, now, "UTC");
@@ -38,8 +55,8 @@ export async function collectHosted(user: HostedUser, github: string, linear: st
   const since = new Date(window.fromMs).toISOString();
   const coverage = { fromMs: window.fromMs, toMs: window.toMs, fromDay: window.startDayKey, toDay: window.endDayKey };
   async function request<T>(query: string, variables: Record<string, unknown>): Promise<T> {
-    const response = await send("https://api.github.com/graphql", {
-      method: "POST", signal: AbortSignal.timeout(20000),
+    const response = await readProvider(send, "https://api.github.com/graphql", {
+      method: "POST",
       headers: { authorization: `Bearer ${github}`, "content-type": "application/json", "user-agent": "overview" },
       body: JSON.stringify({ query, variables }),
     });
@@ -58,7 +75,7 @@ export async function collectHosted(user: HostedUser, github: string, linear: st
   const [prs, issues] = await Promise.all([
     collectFromGithub(null, { login: viewer.login, sinceDay: coverage.fromDay, syncRunId: 0 }, request),
     collectFromLinear({ apiKey: `Bearer ${linear}`, syncRunId: 0,
-      fetchImpl: (url, init) => send(url, { ...init, signal: AbortSignal.timeout(20000) }) }),
+      fetchImpl: (url, init) => readProvider(send, url, init) }),
   ]);
   const linearIssues = issues.issues.filter(i => i.completedAt && Date.parse(i.completedAt) >= window.fromMs)
     .map(i => ({
@@ -101,6 +118,18 @@ export async function collectHosted(user: HostedUser, github: string, linear: st
     } while (cursor);
   }
   const facts: LedgerFacts = {
+    intelligence: {
+      events: [],
+      projects: [...keys].map(key => ({
+        id: key, name: key.slice(7), category: "unclassified", repositories: [key],
+      })),
+      coverage: [
+        ...[...keys].flatMap(repository => (["commits", "merges", "reviews"] as const).map(kind => ({
+          source: "github" as const, kind, repository, from: window.fromMs, through: now, status: "partial" as const,
+        }))),
+        { source: "linear", kind: "linearDone", repository: null, from: window.fromMs, through: now, status: "partial" },
+      ],
+    },
     collector: {
       timeZone: "UTC", identity: { githubLogin: viewer.login, gitEmails: [], gitEmailsConfigured: true },
       sync: { lastRunAt: recordedAt, since, status: "ok", warnings: [...prs.warnings,

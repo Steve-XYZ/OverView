@@ -72,11 +72,12 @@ async function token(user: string, provider: Provider, value: string) {
 }
 
 // Claim both grants together so a callback and cron cannot rotate the same refresh token.
-export async function runConnected(userId: string) {
+export async function runConnected(userId: string, retryOnly = false) {
   const sql = database();
   const [row] = await sql`
     UPDATE overview_connections SET running_until=now()+interval '6 minutes', failed=true
     WHERE user_id=${userId} AND github IS NOT NULL AND linear IS NOT NULL
+      AND (failed OR NOT ${retryOnly}::boolean)
       AND (running_until IS NULL OR running_until < now())
     RETURNING github, linear`;
   if (!row) return "skipped";

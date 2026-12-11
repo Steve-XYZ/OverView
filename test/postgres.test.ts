@@ -66,6 +66,17 @@ describe("production SQL on PostgreSQL", { skip: url === undefined, timeout: 120
     assert.equal(await store.findCollectorByTokenHash("hash-ada"), null);
   });
 
+  it("requires both hosted grants at publication time and preserves history on disconnect", async () => {
+    await database.execute(`INSERT INTO overview_connections (user_id,github,linear,running_until)
+      VALUES ('${ada.id}', 'test-github', 'test-linear', now()+interval '6 minutes')`);
+    await store.putLedger(ada.id, "hosted", publication);
+    await database.execute(`UPDATE overview_connections SET linear=null WHERE user_id='${ada.id}'`);
+    await assert.rejects(store.putLedger(ada.id, "hosted", publication), /division by zero/);
+    await assert.rejects(store.putLedger(grace.id, "hosted", publication), /division by zero/);
+    assert.ok(await store.getLedgerHead(ada.id));
+    assert.equal(await store.getLedgerHead(grace.id), null);
+  });
+
   it("reconciles all 7/30/90-day SQL-backed responses with the local oracle", async () => {
     await store.putLedger(ada.id, "laptop", publication);
     const cookie = cookieHeader(await createSessionCookie(ada.id, secret, NOW));

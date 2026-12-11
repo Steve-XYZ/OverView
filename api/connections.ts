@@ -46,6 +46,9 @@ async function route(request: Request) {
       return json(200, { configured, ...status });
     }
     if (request.headers.get("origin") !== url.origin) return json(403, {});
+    if (request.method === "POST" && url.searchParams.get("retry") === "1") {
+      return json(200, { status: await runConnected(id, true) });
+    }
     const provider = url.searchParams.get("provider");
     if (provider !== "github" && provider !== "linear") return json(400, {});
     if (request.method === "DELETE") {

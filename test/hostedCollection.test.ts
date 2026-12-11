@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { it } from "node:test";
-import { collectHosted } from "../src/hosted/collect.ts";
+import { collectHosted, readProvider } from "../src/hosted/collect.ts";
 import { seal, unseal } from "../src/hosted/connections.ts";
 import { GET as daily } from "../api/daily.ts";
 import { GET as connections } from "../api/connections.ts";
@@ -39,6 +39,8 @@ it("collects and links both approved providers without publishing raw titles", a
   const publication = await collectHosted(user, "github-test", "linear-test", Date.parse(date) + 1000, mock);
   const { facts } = publication;
   assert.equal(facts.repositories[0]?.key, "github:team/app");
+  assert.deepEqual(facts.intelligence?.projects[0]?.repositories, ["github:team/app"]);
+  assert.deepEqual(facts.intelligence?.coverage.map(c => c.kind), ["commits", "merges", "reviews", "linearDone"]);
   assert.equal(facts.reviews.length, 1);
   assert.equal(facts.pullRequests.length, 1);
   assert.equal(facts.commitLinks[0]?.issueIdentifier, "APP-7");
@@ -67,4 +69,19 @@ it("schedules the authenticated collection endpoint once daily at 06:00 UTC", as
   const { readFile } = await import("node:fs/promises");
   const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   assert.deepEqual(config.crons, [{ path: "/api/daily", schedule: "0 6 * * *" }]);
+});
+
+it("retries a transient read and respects provider throttling and rejected grants", async () => {
+  let calls = 0;
+  const response = await readProvider(async () => new Response(null, { status: ++calls === 1 ? 503 : 200 }), "https://example.org");
+  assert.equal(response.status, 200);
+  assert.equal(calls, 2);
+  for (const status of [401, 429]) {
+    const result = await readProvider(async () => {
+      calls++;
+      return new Response(null, { status, headers: { "Retry-After": "120" } });
+    }, "https://example.org");
+    assert.equal(result.status, status);
+  }
+  assert.equal(calls, 4);
 });

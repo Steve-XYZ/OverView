@@ -260,7 +260,14 @@ export function createSqlStore(connect: () => Sql): HostedStore {
         : new Date().toISOString();
 
       const statements = writeLedger(sql, userId, collectorId, publication, publishedAt);
-      if (requireActiveCredential) statements.unshift(lockCollector(sql, userId, collectorId));
+      if (collectorId === "hosted") {
+        // Serialize publication with disconnect so an in-flight read cannot publish after revocation.
+        statements.unshift(sql`SELECT 1 / COUNT(*) FROM (
+          SELECT user_id FROM overview_connections WHERE user_id = ${userId}
+            AND github IS NOT NULL AND linear IS NOT NULL AND running_until > now()
+          FOR UPDATE
+        ) active_connection`);
+      } else if (requireActiveCredential) statements.unshift(lockCollector(sql, userId, collectorId));
       await sql.transaction(statements);
       return { publishedAt, alreadyCurrent };
     },

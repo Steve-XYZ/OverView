@@ -1,3 +1,4 @@
+import { showApprovals } from "../approvals.ts";
 import { localDayKey } from "../../domain/time.ts";
 import { activityIds, palettes, type Analytics, type Observation, type View } from "../../intelligence/analytics.ts";
 import type { Coverage } from "../../intelligence/evidence.ts";
@@ -358,7 +359,11 @@ function overview(data: Analytics): Child[] {
     cards(data, activityIds),
     node("div", "freshness", node("span", "live-dot"), node("span", "",
       data.sync.lastRunAt ? `Last collection ${longDate(Date.parse(data.sync.lastRunAt), data.window.timeZone)}`
-        : "Collection freshness unavailable"), button("Source coverage", () => navigate({ view: "sources" }), "plain")),
+        : "Collection freshness unavailable"), button("Source coverage", () => navigate({ view: "sources" }), "plain"),
+      button("Weekly recap", () => {
+        reportType = "weekly";
+        navigate({ view: "reports", days: "7", from: null, to: null, page: null, day: null, metric: null });
+      }, "plain")),
     node("div", "split", panel("Activity trend", "Observed engineering events by local calendar day",
       dailyLegend(), chartAvailable ? trend : empty("Activity trend unavailable", "Sync a configured repository to start collecting Git and GitHub records."),
       button("Daily data", () => dailyTable(data), "plain")),
@@ -1008,7 +1013,9 @@ async function load(): Promise<void> {
       if (response.status === 404 && !publicPreview) {
         byId("account").hidden = false;
         byId("mode").textContent = "Hosted mirror";
-        content.replaceChildren(empty("Waiting for your first publication", message));
+        const approvals = node("div", "hosted-approvals");
+        content.replaceChildren(panel("Connect your activity", "GitHub and Linear · Daily collection", approvals));
+        void showApprovals(approvals);
         status.textContent = "";
         return;
       }
