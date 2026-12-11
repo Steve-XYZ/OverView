@@ -291,7 +291,7 @@ export async function handlePublish(request: Request, deps: PublishDeps): Promis
  * A cookie that survives verification still has to name an account that exists, so a
  * deleted user cannot keep reading with a signature that remains valid.
  */
-async function currentUser(request: Request, deps: SessionDeps): Promise<HostedUser | null> {
+export async function currentUser(request: Request, deps: SessionDeps): Promise<HostedUser | null> {
   const session = await readSession(request, deps.sessionSecret, deps.now ?? Date.now());
   if (session === null) return null;
   return deps.store.findUser(session.userId);

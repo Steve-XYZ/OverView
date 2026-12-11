@@ -1,6 +1,14 @@
 # Engineering workspace
 
-## Install and collect
+## Start with a hosted account
+
+Sign in, choose **Approve GitHub** and **Approve Linear**, and confirm access with each provider. If you already have activity, open Account to find the same controls. The first collection covers the past 90 days. Daily runs start at 06:00 UTC. Your administrator needs to [enable hosted collection](../README.md#enable-hosted-collection-once-per-deployment) once.
+
+Choose **Weekly recap** on Overview to open a seven-day engineering review. You can inspect the supporting records, copy Markdown or download the report. Nothing is sent automatically.
+
+Check Account for the last successful collection. Short provider outages trigger up to two retries per read. If a run fails, choose **Retry collection** or wait for the next daily run. Disconnecting either service pauses future collection and leaves previously collected records available.
+
+## Install and collect locally
 
 Install Node 24, Git, and pnpm 11. For GitHub data, install and authenticate `gh`. Then run these commands from the OverView checkout.
 

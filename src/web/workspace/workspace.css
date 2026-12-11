@@ -1801,3 +1801,8 @@ dialog::backdrop {
     transition: color 0.12s, background-color 0.12s, border-color 0.12s;
   }
 }
+
+.hosted-approvals { max-width: 70ch; color: var(--sub); line-height: 1.6; }
+.hosted-approvals .approval-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+.hosted-approvals button { padding: 11px 18px; border-radius: 8px; background: var(--mint); color: var(--base); font-weight: 700; }
+.hosted-approvals button.secondary { background: var(--panel-strong); color: var(--text); }

@@ -1,8 +1,7 @@
-/**
- * The collector-token page. Its only contract with the server is `/api/tokens`,
- * which is session-authenticated and scoped to the signed-in account.
- */
+import { showApprovals } from "../web/approvals.ts";
+void showApprovals(document.getElementById("approvals")!);
 
+/** Optional machine tokens remain independent of provider approvals. */
 interface TokenRecord {
   readonly id: string;
   readonly name: string;

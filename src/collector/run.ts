@@ -1,7 +1,7 @@
 /**
  * One unattended collection pass: `sync` then `publish`.
  *
- * This is what the LaunchAgent invokes hourly. It deliberately holds no
+ * This is what the LaunchAgent invokes daily. It deliberately holds no
  * scheduling, no retries, and no daemon state — launchd owns when it runs.
  * Its only contract is isolation: a failed GitHub fetch, Linear request,
  * repository sync, or publication is recorded and reported, and never stops

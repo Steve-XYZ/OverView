@@ -8,6 +8,7 @@ const files = [
   ["dist/web/index.html", "public/web/index.html"],
   ["dist/web/styles.css", "public/web/styles.css"],
   ["dist/web/app.js", "public/web/app.js"],
+  ["dist/web/approvals.js", "public/web/approvals.js"],
   ["dist/report/text.js", "public/report/text.js"],
   ["dist/domain/time.js", "public/domain/time.js"],
   ["src/hosted/login.html", "public/login.html"],

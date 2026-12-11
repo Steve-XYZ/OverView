@@ -877,7 +877,7 @@ function isCommitLinkFact(value: Record<string, unknown>): boolean {
  * The covered days are included: a publication for a different range is different
  * work even when its records are identical.
  */
-function ledgerPublicationId(coverage: PublicationCoverage, facts: LedgerFacts): string {
+export function ledgerPublicationId(coverage: PublicationCoverage, facts: LedgerFacts): string {
   return sha256({
     coverage: { fromMs: coverage.fromMs, fromDay: coverage.fromDay, toDay: coverage.toDay },
     facts,

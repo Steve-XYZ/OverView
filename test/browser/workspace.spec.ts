@@ -222,3 +222,20 @@ test("drills into evidence, saves a filter, queries metrics, and exports a repor
     await page.screenshot({ path: join(snapshots, "09-mobile-light.jpg"), quality: 85, animations: "disabled" });
   }
 });
+
+test("an empty hosted workspace offers both approvals without a machine token", async ({ page }) => {
+  await page.route("**/api/intelligence**", route => route.fulfill({ status: 404, json: { error: "No activity" } }));
+  await page.route("**/api/connections**", route => route.fulfill({ json: { configured: true } }));
+  await page.goto(server.url);
+  await expect(page.getByRole("button", { name: "Approve GitHub" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve Linear" })).toBeVisible();
+  await expect(page.getByText(/refresh daily/)).toBeVisible();
+});
+
+test("weekly recap opens a seven-day engineering report", async ({ page }) => {
+  await page.goto(server.url);
+  await page.getByRole("button", { name: "Weekly recap" }).click();
+  await expect(page).toHaveURL(/days=7(?:&|$)/);
+  await expect(page.locator("#report-type")).toHaveValue("weekly");
+  await expect(page.getByRole("button", { name: "Copy Markdown" })).toBeVisible();
+});

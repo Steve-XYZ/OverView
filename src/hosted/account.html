@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Overview — collector tokens</title>
+    <title>Overview — Account</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/web/styles.css" />
   </head>
@@ -14,7 +14,7 @@
       <header>
         <div>
           <p class="eyebrow">Your private workspace</p>
-          <h1>Collector tokens</h1>
+          <h1>Daily collection</h1>
           <p class="who" id="who"></p>
         </div>
         <div class="row">
@@ -26,6 +26,8 @@
       </header>
 
       <p id="error" class="error" role="alert" hidden></p>
+      <div id="approvals"></div>
+      <details><summary>Optional local collector tokens</summary>
 
       <p>
         A collector token lets one machine publish summaries to your account and does
@@ -53,6 +55,7 @@
         <tbody id="tokens"></tbody>
       </table>
       </div>
+      </details>
 
       <h2>Delete hosted account</h2>
       <p>Delete published history and collector credentials from this hosted account. Your local database stays on your machine.</p>

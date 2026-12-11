@@ -5,6 +5,7 @@ OverView brings Git, GitHub, Linear, CI, codebase analysis, and local coding-age
 SQLite is the primary store. A private GitHub-authenticated mirror can receive redacted evidence in Neon and uses the same metric implementation. The previous dashboard remains available at `/classic` and the existing `/api/summary` and CLI text report still work.
 
 [Workspace guide](docs/workspace.md) · [Architecture and metric catalog](docs/intelligence-architecture.md) · [Verification and screenshots](docs/verification.md)
+Hosted accounts can also approve daily GitHub and Linear collection without installing the CLI.
 
 ## Requirements
 
@@ -58,7 +59,7 @@ launchd plist carries no secrets — only paths.
 ## Automatic collection
 
 `overview collector install` registers a user LaunchAgent that runs
-`sync -> publish` every hour and at login. OverView itself holds no scheduler
+`sync -> publish` daily and at login. OverView itself holds no scheduler
 and no daemon; macOS `launchd` owns the cadence and invokes the CLI directly,
 with no shell involved:
 
@@ -88,7 +89,7 @@ collector's own state.
 | `report [--days N] [--json]` | Print the metrics |
 | `publish [--endpoint <https-url>] [--snapshot-only]` | Redact and upload normalized records plus the 7/30/90-day summaries |
 | `serve [--port N] [--host H]` | Serve the dashboard |
-| `collector install [--interval <seconds>] [--now]` | Install a user LaunchAgent that runs `sync -> publish` hourly |
+| `collector install [--interval <seconds>] [--now]` | Install a user LaunchAgent that runs `sync -> publish` daily |
 | `collector run` | Perform one `sync -> publish` pass, as the scheduler would |
 | `collector status` | Show the scheduled job and the last run's outcome |
 | `collector logs [--lines N]` | Tail the scheduled job's log |
@@ -101,22 +102,38 @@ therefore replace prior history instead of accumulating it.
 
 ## Private hosted mirror
 
-The hosted path is deliberately one-way:
+### Daily collection with two approvals
+
+After signing in, choose **Approve GitHub** and **Approve Linear** on the empty
+dashboard or in Account. The second approval starts collection. Vercel Cron then
+runs daily at 06:00 UTC even with your computer off. Disconnect either service
+in Account to remove its saved grant and pause future runs. Existing activity
+stays visible. Revoke the app at the provider to withdraw its authorization.
+
+The hosted collector reads 90 days of activity using UTC. It stores repository
+names, issue identifiers, team and state information, commit SHAs, timestamps,
+counts and links between records. It drops titles, subjects, branches and URLs
+before publication. It discovers up to 100 repositories through GitHub commit
+contributions and counts your non-merge commits on their default branches.
+These counts omit local-only work and include generated files. Repository-day
+counts cover the viewer only. Search limits apply to PRs and reviews.
+Hosted runs do not apply local redaction rules. Use local collection alone
+if repository names must stay private or local file exclusions matter.
+Overlapping records are updated by the most recent collector.
+
+### Local publication
+
+Local publication is one-way:
 
 ```text
 local Git / gh / Linear -> local SQLite -> facts -> redaction -> HTTPS publish
                                                              -> Vercel + Neon -> metrics
 ```
 
-Vercel never receives GitHub or Linear credentials, source code, diffs, or raw
-collector records. Nothing in the cloud can reach a repository, and no hosted code
-calls GitHub or Linear.
-
-The deployment holds accounts, not one shared dashboard. Each developer signs in with
-GitHub, mints their own collector token, and sees only what their own collector
-published. GitHub is used for identity alone: the authorize request asks for no
-scopes, and the access token behind it is read once to learn your login and is never
-stored.
+Local publication sends no provider credentials, source code or diffs.
+GitHub sign-in uses an identity-only OAuth app. Its token is discarded after
+reading the profile. Only explicit hosted collection approvals create encrypted
+provider grants in Neon, separate from local collector tokens.
 
 ### One summarizer, two stores
 
@@ -347,7 +364,30 @@ hosted dashboard can still show the "no git emails configured" warning.
 An earlier single-user deployment also has an `overview_published_snapshot` table.
 Accounts neither read nor drop it; publish once under an account to repopulate.
 
-### Onboard a developer
+### Enable hosted collection once per deployment
+
+Keep the sign-in app above. Register a separate GitHub App with read-only
+Contents and Pull requests access and a Linear OAuth app with read access.
+Use `https://your-overview.vercel.app/api/connections` as the callback for both.
+Install the GitHub App on the repositories to be collected. Organization or
+workspace administrators may need to approve access first.
+
+Set these additional production variables and redeploy.
+
+- `OVERVIEW_GITHUB_APP_CLIENT_ID` and `OVERVIEW_GITHUB_APP_CLIENT_SECRET`
+- `OVERVIEW_LINEAR_CLIENT_ID` and `OVERVIEW_LINEAR_CLIENT_SECRET`
+- `OVERVIEW_CONNECTION_KEY` from `openssl rand -base64 32` for AES-256-GCM.
+  Keep it stable. Replacing it requires users to reconnect.
+- `CRON_SECRET` from `openssl rand -hex 32` for Vercel Cron.
+
+Check the daily schedule in Vercel after deployment. The job processes up to
+four accounts concurrently within a 300-second function budget. Failed runs
+leave the previous publication in place. Account shows the last success and
+whether the most recent attempt failed. New local collector installations also
+default to 24 hours plus login. Reinstall to update an existing LaunchAgent or
+use `--interval` to choose another cadence.
+
+### Optional local collector setup
 
 Everything below is done by the developer whose data it is. Nobody needs access to
 anyone else's machine, and no administrator hands out a credential.
@@ -510,8 +550,7 @@ That is what makes the likely next steps additive rather than a rewrite:
 - **A GitHub App instead of `gh`** — replace `ingest/github/ghCli.ts`. The collector
   above it parses GraphQL responses, not CLI output.
 
-There is no plugin system, queue, metric registry, tenancy, cloud collector, GitHub
-App, or Linear OAuth flow.
+
 
 ## Classic dashboard and original ledger limits
 
