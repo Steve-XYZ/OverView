@@ -57,7 +57,7 @@ import type {
 
 export const DATABASE_URL_ENV = "DATABASE_URL";
 
-export type Sql = ReturnType<typeof neon>;
+export type Sql = ReturnType<typeof neon<false, false>>;
 type Row = Record<string, unknown>;
 
 interface UserRow {
@@ -1006,7 +1006,7 @@ function toTextArray(value: unknown): string[] {
 
 /* ------------------------------------------------------------------ schema */
 
-function database(): Sql {
+export function database() {
   const connectionString = process.env[DATABASE_URL_ENV];
   if (connectionString === undefined || connectionString.length === 0) {
     throw new Error(`${DATABASE_URL_ENV} is not configured.`);
@@ -1014,7 +1014,7 @@ function database(): Sql {
   return neon(connectionString);
 }
 
-function ensureSchema(sql: Sql): Promise<void> {
+export function ensureSchema(sql: Sql): Promise<void> {
   return (async () => {
     // One transaction, so a cold start costs one round trip rather than one per table.
     await sql.transaction([
@@ -1024,6 +1024,14 @@ function ensureSchema(sql: Sql): Promise<void> {
           github_user_id bigint NOT NULL UNIQUE,
           github_login text NOT NULL,
           created_at timestamptz NOT NULL DEFAULT NOW()
+        )
+      `,
+      sql`
+        CREATE TABLE IF NOT EXISTS overview_connections (
+          user_id text PRIMARY KEY REFERENCES overview_user(id) ON DELETE CASCADE,
+          github text, linear text,
+          pending_provider text, pending_state text, pending_until timestamptz,
+          running_until timestamptz, last_success timestamptz, failed boolean NOT NULL DEFAULT false
         )
       `,
       sql`

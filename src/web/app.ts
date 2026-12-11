@@ -113,16 +113,15 @@ async function load(next: Selection): Promise<void> {
   }
 }
 
-/**
- * Nothing has been published under this account yet. Reveals the account link,
- * because until `render` runs there is no visible route to the page that mints the
- * first collector token.
- */
+/** Offer hosted approvals before there is any dashboard data. */
 function showAwaitingFirstPublication(): void {
   currentSummary = null;
   byId("main").hidden = true;
   byId("filters").hidden = true;
   byId("empty-state").hidden = false;
+  void import("./approvals.ts")
+    .then(module => module.showApprovals(byId("approvals")))
+    .catch(() => { byId("approvals").textContent = "Open Account to connect GitHub and Linear."; });
   byId("scope-line").textContent =
     "Nothing published yet. Let's get your activity into view.";
   byId("sync-line").textContent = "";

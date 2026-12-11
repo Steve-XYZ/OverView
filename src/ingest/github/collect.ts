@@ -116,38 +116,47 @@ interface SearchPage {
 }
 
 export async function collectFromGithub(
-  slug: string,
+  slug: string | null,
   options: GithubCollectionOptions,
+  request = graphql,
 ): Promise<GithubCollection> {
   const warnings: string[] = [];
   const recordedAt = new Date().toISOString();
-  const repositoryKey = `github:${slug.toLowerCase()}`;
+  const scope = slug === null ? "" : `repo:${slug} `;
 
   const pullRequests = new Map<string, PullRequestRecord>();
   const reviews: ReviewRecord[] = [];
 
   const authored = await searchAll(
     AUTHORED_QUERY,
-    `repo:${slug} is:pr author:${options.login} updated:>=${options.sinceDay}`,
+    `${scope}is:pr author:${options.login} updated:>=${options.sinceDay}`,
     {},
     warnings,
-    `pull requests authored in ${slug}`,
+    `pull requests authored in ${slug ?? "accessible repositories"}`,
+    request,
   );
   for (const node of authored) {
+    const name = slug ?? node.repository?.nameWithOwner;
+    if (!name) continue;
+    const repositoryKey = `github:${name.toLowerCase()}`;
     const record = toPullRequest(node, repositoryKey, recordedAt, options.syncRunId);
     if (record !== null) pullRequests.set(record.provenance.sourceId, record);
   }
 
   const reviewed = await searchAll(
     REVIEWED_QUERY,
-    `repo:${slug} is:pr reviewed-by:${options.login} updated:>=${options.sinceDay}`,
+    `${scope}is:pr reviewed-by:${options.login} updated:>=${options.sinceDay}`,
     { login: options.login },
     warnings,
-    `pull requests reviewed in ${slug}`,
+    `pull requests reviewed in ${slug ?? "accessible repositories"}`,
+    request,
   );
   for (const node of reviewed) {
     // Keep the reviewed pull request too: a review row is only meaningful when the
     // pull request it points at is also on disk.
+    const name = slug ?? node.repository?.nameWithOwner;
+    if (!name) continue;
+    const repositoryKey = `github:${name.toLowerCase()}`;
     const record = toPullRequest(node, repositoryKey, recordedAt, options.syncRunId);
     if (record !== null && !pullRequests.has(record.provenance.sourceId)) {
       pullRequests.set(record.provenance.sourceId, record);
@@ -166,13 +175,14 @@ async function searchAll(
   extraVariables: Record<string, unknown>,
   warnings: string[],
   label: string,
+  request: typeof graphql,
 ): Promise<SearchNode[]> {
   const nodes: SearchNode[] = [];
   let cursor: string | null = null;
   let total = 0;
 
   for (;;) {
-    const page: SearchPage = await graphql<SearchPage>(query, {
+    const page: SearchPage = await request<SearchPage>(query, {
       q: searchQuery,
       cursor,
       pageSize: PAGE_SIZE,

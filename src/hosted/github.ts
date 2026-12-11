@@ -1,13 +1,4 @@
-/**
- * GitHub as an identity provider and nothing else.
- *
- * The authorize request asks for no scopes, so consent grants read of the public
- * profile and no repository access at all. The access token returned by the exchange
- * is used once, in memory, to read `/user`, and is never written to the database,
- * a cookie, or a log. Collection still happens locally through the developer's own
- * `gh` credentials; the cloud never holds a GitHub credential that could reach code.
- */
-
+/** Scope-free GitHub sign-in. Optional collection uses a separate GitHub App. */
 const AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const USER_URL = "https://api.github.com/user";

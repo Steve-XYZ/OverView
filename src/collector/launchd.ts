@@ -18,8 +18,7 @@ import { dirname, join } from "node:path";
 import { run } from "../ingest/exec.ts";
 
 export const COLLECTOR_LABEL = "com.overview.collector";
-/** Hourly. Frequent enough to stay current, sparse enough to dodge `gh` rate limits. */
-export const COLLECTOR_INTERVAL_SECONDS = 3600;
+export const COLLECTOR_INTERVAL_SECONDS = 86_400;
 
 export interface CollectorPaths {
   readonly homeDir: string;
@@ -180,7 +179,7 @@ export async function installPlist(
 export async function uninstallPlist(paths: CollectorPaths = collectorPaths()): Promise<boolean> {
   const existed = existsSync(paths.plistPath);
   // A loaded job survives a manually deleted plist, so always attempt bootout:
-  // without it, hourly collection would keep firing after "uninstall".
+  // without it, daily collection would keep firing after "uninstall".
   const uid = currentUid();
   await run("launchctl", ["bootout", `gui/${uid}/${COLLECTOR_LABEL}`], { timeoutMs: 15_000 });
   if (existed) await rm(paths.plistPath, { force: true });

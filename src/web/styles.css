@@ -1563,3 +1563,11 @@ td.meta {
   .settings-main h1 { font-size: 28px; }
   .settings-main table { min-width: 560px; }
 }
+
+#approvals { margin: 20px 0; color: var(--text-secondary); line-height: 1.6; }
+.approval-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+.approval-actions button { padding: 11px 18px; border-radius: 24px; background: #b9ee90; color: #18221d; cursor: pointer; }
+.approval-actions button.secondary { background: var(--surface-1); border: 1px solid var(--baseline); color: var(--text-secondary); }
+.approval-actions button:disabled { opacity: .6; cursor: wait; }
+.settings-main summary { cursor: pointer; margin: 20px 0; }
+.settings-main details[open] { display: grid; gap: 18px; }

@@ -28,7 +28,8 @@ describe("buildPlist", () => {
     assert.equal(plist.includes("bash"), false);
   });
 
-  it("schedules hourly and runs at login", () => {
+  it("schedules daily and runs at login", () => {
+    assert.equal(COLLECTOR_INTERVAL_SECONDS, 86_400);
     assert.match(plist, new RegExp(`<integer>${COLLECTOR_INTERVAL_SECONDS}</integer>`));
     assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
   });
