@@ -2,7 +2,6 @@ import { strict as assert } from "node:assert";
 import { it } from "node:test";
 import { collectHosted, readProvider } from "../src/hosted/collect.ts";
 import { seal, unseal } from "../src/hosted/connections.ts";
-import { GET as daily } from "../api/daily.ts";
 import { GET as connections } from "../api/connections.ts";
 
 const user = { id: "one", githubUserId: 42, githubLogin: "test" };
@@ -61,14 +60,14 @@ it("binds saved grants to their account and provider", () => {
 it("rejects anonymous scheduling and connection requests before accessing storage", async () => {
   process.env.CRON_SECRET = "test";
   process.env.OVERVIEW_SESSION_SECRET = "test";
-  assert.equal((await daily(new Request("https://example.org/api/daily"))).status, 401);
+  assert.equal((await connections(new Request("https://example.org/api/connections?daily=1"))).status, 401);
   assert.equal((await connections(new Request("https://example.org/api/connections"))).status, 401);
 });
 
 it("schedules the authenticated collection endpoint once daily at 06:00 UTC", async () => {
   const { readFile } = await import("node:fs/promises");
   const config = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-  assert.deepEqual(config.crons, [{ path: "/api/daily", schedule: "0 6 * * *" }]);
+  assert.deepEqual(config.crons, [{ path: "/api/connections?daily=1", schedule: "0 6 * * *" }]);
 });
 
 it("retries a transient read and respects provider throttling and rejected grants", async () => {

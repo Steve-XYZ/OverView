@@ -1,10 +1,9 @@
-import { requiredSecret, safeEqual } from "../src/hosted/auth.ts";
-import { runConnected } from "../src/hosted/connections.ts";
-import { database, ensureSchema } from "../src/hosted/neonStore.ts";
-import { json } from "../src/hosted/routes.ts";
+import { requiredSecret, safeEqual } from "./auth.ts";
+import { runConnected } from "./connections.ts";
+import { database, ensureSchema } from "./neonStore.ts";
+import { json } from "./routes.ts";
 
-export const maxDuration = 300;
-export async function GET(request: Request) {
+export async function collectDaily(request: Request) {
   if (!process.env.CRON_SECRET || !safeEqual(request.headers.get("authorization") ?? "",
     "Bearer " + requiredSecret("CRON_SECRET"))) return json(401, {});
   const sql = database();

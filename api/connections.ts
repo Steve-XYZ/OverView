@@ -1,10 +1,17 @@
+import { collectDaily } from "../src/hosted/daily.ts";
 import { randomState, requiredSecret, SESSION_SECRET_ENV } from "../src/hosted/auth.ts";
 import { client, exchange, runConnected, seal, type Provider } from "../src/hosted/connections.ts";
 import { database, neonStore } from "../src/hosted/neonStore.ts";
 import { currentUser, json } from "../src/hosted/routes.ts";
 
 export const maxDuration = 300;
-export { route as GET, route as POST, route as DELETE };
+export function GET(request: Request) {
+  if (new URL(request.url).searchParams.has("daily")) return collectDaily(request);
+  return route(request);
+}
+
+export function POST(request: Request) { return route(request); }
+export function DELETE(request: Request) { return route(request); }
 
 async function route(request: Request) {
   const url = new URL(request.url);
